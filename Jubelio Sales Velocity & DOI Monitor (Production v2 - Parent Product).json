@@ -60,18 +60,6 @@
               "name": "order_chunk_days",
               "value": 5,
               "type": "number"
-            },
-            {
-              "id": "cfg-7",
-              "name": "start_date",
-              "value": "={{ $now.setZone('Asia/Jakarta').minus({ days: 30 }).toFormat('yyyy-MM-dd') }}",
-              "type": "string"
-            },
-            {
-              "id": "cfg-8",
-              "name": "end_date",
-              "value": "={{ $now.setZone('Asia/Jakarta').toFormat('yyyy-MM-dd') }}",
-              "type": "string"
             }
           ]
         },
@@ -182,7 +170,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Pecah rentang 30 hari menjadi batch kecil (default 5 hari) agar /sales/v2/orders/ tidak HTTP 500\nconst config = $('Set Config').first().json;\nconst startStr = config.start_date;\nconst endStr = config.end_date;\nconst chunkDays = Math.max(1, Number(config.order_chunk_days ?? 5));\n\nconst startDate = new Date(`${startStr}T00:00:00Z`);\nconst endDate = new Date(`${endStr}T00:00:00Z`);\n\nfunction formatDate(d) {\n  return d.toISOString().slice(0, 10);\n}\n\nconst windows = [];\nlet cursor = new Date(startDate.getTime());\nlet batchIndex = 1;\n\nwhile (cursor <= endDate) {\n  const windowStart = new Date(cursor.getTime());\n  const windowEnd = new Date(cursor.getTime());\n  windowEnd.setUTCDate(windowEnd.getUTCDate() + chunkDays - 1);\n\n  if (windowEnd > endDate) {\n    windowEnd.setTime(endDate.getTime());\n  }\n\n  windows.push({\n    json: {\n      batch_index: batchIndex,\n      window_start: formatDate(windowStart),\n      window_end: formatDate(windowEnd),\n    },\n  });\n\n  cursor = new Date(windowEnd.getTime());\n  cursor.setUTCDate(cursor.getUTCDate() + 1);\n  batchIndex += 1;\n}\n\nreturn windows;"
+        "jsCode": "// Pecah rolling window exact 30 hari menjadi potongan 5 hari.\nconst cfg = $('Code - Freeze Rolling 30-Day Window').first().json;\nconst startMs = Date.parse(cfg.window_start_iso);\nconst endMs = Date.parse(cfg.window_end_iso);\nconst chunkMs = Math.max(1, Number(cfg.order_chunk_days ?? 5)) * 24 * 60 * 60 * 1000;\nif (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {\n  throw new Error('Rolling window timestamp tidak valid.');\n}\nconst windows = [];\nlet cursor = startMs;\nlet batchIndex = 1;\nwhile (cursor < endMs) {\n  const next = Math.min(cursor + chunkMs, endMs);\n  windows.push({ json: {\n    batch_index: batchIndex++,\n    window_start: new Date(cursor).toISOString(),\n    window_end: new Date(next).toISOString()\n  }});\n  cursor = next;\n}\nreturn windows;"
       },
       "id": "4884b2ca-6ee0-46fc-a64c-59e25ea3404a",
       "name": "Code - Generate 5-Day Order Windows",
@@ -251,7 +239,7 @@
                 ]
               },
               "paginationCompleteWhen": "other",
-              "completeExpression": "={{ !$response.body.data || $response.body.data.length < 100 }}",
+              "completeExpression": "={{ !$response.body.data || $response.body.data.length < 100 || ($response.body.totalCount !== undefined && ($pageCount + 1) * 100 >= $response.body.totalCount) }}",
               "limitPagesFetched": true,
               "maxRequests": 80,
               "requestInterval": 700
@@ -274,7 +262,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// ==========================================================================\n// KONFIGURASI STATUS ORDER VALID (Case-Insensitive)\n// Aktifkan 'SELESAI' / 'COMPLETED' dengan menghapus tanda komentar (//)\n// ==========================================================================\nconst VALID_ORDER_STATUSES = new Set([\n  'DIPROSES',\n  'IN PROCESS',\n  'SIAP DIPROSES',\n  'READY TO SHIP',\n  'DIKIRIM',\n  'SHIPPED',\n  'DALAM PENGIRIMAN',\n  // 'SELESAI',\n  // 'COMPLETED',\n]);\n\nconst pages = $input.all();\nconst orders = [];\n\nfor (const page of pages) {\n  const payload = page.json;\n  if (Array.isArray(payload)) {\n    for (const r of payload) orders.push(r);\n  } else if (Array.isArray(payload?.data)) {\n    for (const r of payload.data) orders.push(r);\n  } else if (Array.isArray(payload?.items)) {\n    for (const r of payload.items) orders.push(r);\n  } else if (payload && typeof payload === 'object' && (payload.salesorder_id || payload.id || payload.items)) {\n    orders.push(payload);\n  }\n}\n\nconst prunedLines = [];\nlet matchedOrders = 0;\nlet ordersWithoutItems = 0;\n\nfor (const order of orders) {\n  const rawStatus = String(\n    order.internal_status ?? order.status ?? order.order_status ?? ''\n  ).trim().toUpperCase();\n\n  if (!VALID_ORDER_STATUSES.has(rawStatus)) continue;\n  matchedOrders += 1;\n\n  const lineItems = Array.isArray(order.items)\n    ? order.items\n    : Array.isArray(order.order_items)\n      ? order.order_items\n      : [];\n\n  if (lineItems.length === 0) {\n    ordersWithoutItems += 1;\n    continue;\n  }\n\n  for (const li of lineItems) {\n    const qty = Number(li.qty ?? li.quantity ?? li.qty_in_base ?? 0);\n    if (!Number.isFinite(qty) || qty <= 0) continue;\n\n    prunedLines.push({\n      item_group_id: li.item_group_id ?? null,\n      item_group_name: li.item_group_name ?? null,\n      item_id: li.item_id ?? null,\n      item_code: li.item_code ?? li.sku ?? null,\n      item_name: li.item_name ?? li.description ?? null,\n      qty,\n    });\n  }\n}\n\n// Selalu kembalikan tepat 1 item ringkas agar loop tetap berjalan deterministik\nreturn [\n  {\n    json: {\n      matched_orders: matchedOrders,\n      orders_without_items: ordersWithoutItems,\n      lines: prunedLines,\n    },\n  },\n];"
+        "jsCode": "// Hanya order dengan internal_status persis SHIPPED yang diproses.\nconst pages = $input.all();\nconst orders = [];\nfor (const page of pages) {\n  const p = page.json;\n  if (Array.isArray(p)) orders.push(...p);\n  else if (Array.isArray(p?.data)) orders.push(...p.data);\n  else if (Array.isArray(p?.items)) orders.push(...p.items);\n  else if (p && typeof p === 'object' && (p.salesorder_id !== undefined || p.id !== undefined)) orders.push(p);\n}\nconst seen = new Set();\nconst shipped = [];\nfor (const o of orders) {\n  if (String(o.internal_status ?? '').trim().toUpperCase() !== 'SHIPPED') continue;\n  const id = o.salesorder_id ?? o.id;\n  if (id === undefined || id === null || seen.has(String(id))) continue;\n  seen.add(String(id));\n  shipped.push({ json: { salesorder_id: id, skip_detail: false } });\n}\nif (shipped.length === 0) return [{ json: { skip_detail: true, no_shipped_orders: true } }];\nreturn shipped;"
       },
       "id": "3ea6ac5b-bc29-4924-a0ec-2d5e635cb628",
       "name": "Code - Prune Window Orders",
@@ -301,7 +289,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const config = $('Set Config').first().json;\nconst stockData = $('Code - Prune & Aggregate Stock').first().json;\nconst windowBatches = $input.all().map((i) => i.json);\n\nconst windowDays = Number(config.window_days ?? 30);\nconst doiThreshold = Number(config.doi_critical_threshold ?? 14);\nconst updatedAt = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Jakarta' }) + ' WIB';\n\nconst skuToParent = stockData.sku_to_parent || {};\nconst itemIdToParent = stockData.item_id_to_parent || {};\n\n// Clone map stok induk\nconst parentMap = new Map();\nfor (const [parentId, info] of Object.entries(stockData.stock_by_parent || {})) {\n  parentMap.set(parentId, {\n    parent_id: parentId,\n    parent_name: info.parent_name,\n    active_stock: Number(info.active_stock || 0),\n    total_sold_30d: 0,\n  });\n}\n\n// Gabungkan penjualan dari seluruh 6 batch window\nfor (const batch of windowBatches) {\n  const lines = Array.isArray(batch.lines) ? batch.lines : [];\n  for (const li of lines) {\n    const qty = Number(li.qty || 0);\n    if (!Number.isFinite(qty) || qty <= 0) continue;\n\n    const itemIdKey = li.item_id !== null && li.item_id !== undefined ? String(li.item_id) : null;\n    const skuKey = li.item_code ? String(li.item_code).trim().toUpperCase() : null;\n\n    const resolvedParentId =\n      (li.item_group_id !== null && li.item_group_id !== undefined ? String(li.item_group_id).trim() : null) ||\n      (itemIdKey && itemIdToParent[itemIdKey]) ||\n      (skuKey && skuToParent[skuKey]) ||\n      itemIdKey ||\n      skuKey;\n\n    if (!resolvedParentId) continue;\n\n    if (!parentMap.has(resolvedParentId)) {\n      parentMap.set(resolvedParentId, {\n        parent_id: resolvedParentId,\n        parent_name: String(li.item_group_name || li.item_name || `Group-${resolvedParentId}`).trim(),\n        active_stock: 0,\n        total_sold_30d: 0,\n      });\n    }\n    parentMap.get(resolvedParentId).total_sold_30d += qty;\n  }\n}\n\n// Hitung Sales Velocity & Days of Inventory\nconst output = [];\nfor (const entry of parentMap.values()) {\n  const velocity = Number((entry.total_sold_30d / windowDays).toFixed(2));\n  const doi = velocity === 0 ? 999 : Number((entry.active_stock / velocity).toFixed(2));\n\n  let statusStok = 'AMAN';\n  if (velocity === 0) {\n    statusStok = 'DEAD_STOCK';\n  } else if (doi <= doiThreshold) {\n    statusStok = 'KRITIS';\n  }\n\n  output.push({\n    json: {\n      updated_at: updatedAt,\n      parent_id: entry.parent_id,\n      parent_name: entry.parent_name,\n      total_sold_30d: entry.total_sold_30d,\n      sales_velocity_per_day: velocity,\n      active_stock: entry.active_stock,\n      days_of_inventory: doi,\n      status_stok: statusStok,\n    },\n  });\n}\n\noutput.sort((a, b) => {\n  if (a.json.days_of_inventory !== b.json.days_of_inventory) {\n    return a.json.days_of_inventory - b.json.days_of_inventory;\n  }\n  return b.json.sales_velocity_per_day - a.json.sales_velocity_per_day;\n});\n\nreturn output;"
+        "jsCode": "const config = $('Code - Freeze Rolling 30-Day Window').first().json;\nconst stockData = $('Code - Prune & Aggregate Stock').first().json;\nconst batches = $input.all().map(i => i.json);\nconst windowDays = 30;\nconst doiThreshold = Number(config.doi_critical_threshold ?? 14);\nconst updatedAt = config.execution_timestamp + ' WIB';\nconst skuToParent = stockData.sku_to_parent || {};\nconst itemIdToParent = stockData.item_id_to_parent || {};\nconst parentMap = new Map();\nfor (const [id, info] of Object.entries(stockData.stock_by_parent || {})) {\n  parentMap.set(id, {parent_id:id,parent_name:info.parent_name,active_stock:Number(info.active_stock||0),total_sold_30d:0});\n}\nconst countedOrders = new Set();\nlet ordersFetched = 0;\nlet unmappedLines = 0;\nfor (const batch of batches) {\n  for (const orderId of (Array.isArray(batch.order_ids) ? batch.order_ids : [])) {\n    if (countedOrders.has(String(orderId))) continue;\n    countedOrders.add(String(orderId));\n    ordersFetched++;\n    const orderLines = (batch.lines || []).filter(li => String(li.salesorder_id) === String(orderId));\n    for (const li of orderLines) {\n      const qty = Number(li.qty || 0);\n      if (!Number.isFinite(qty) || qty <= 0) continue;\n      const itemId = li.item_id == null ? null : String(li.item_id);\n      const sku = li.item_code ? String(li.item_code).trim().toUpperCase() : null;\n      const parentId = (li.item_group_id == null ? null : String(li.item_group_id).trim()) ||\n        (itemId && itemIdToParent[itemId]) || (sku && skuToParent[sku]) || itemId || sku;\n      if (!parentId) { unmappedLines++; continue; }\n      if (!parentMap.has(parentId)) parentMap.set(parentId,{\n        parent_id:parentId,parent_name:String(li.item_name || 'Group-'+parentId).trim(),\n        active_stock:0,total_sold_30d:0\n      });\n      parentMap.get(parentId).total_sold_30d += qty;\n    }\n  }\n}\nconst output = [];\nfor (const p of parentMap.values()) {\n  const velocity = Number((p.total_sold_30d / windowDays).toFixed(2));\n  const doi = velocity === 0 ? 999 : Number((p.active_stock / velocity).toFixed(2));\n  const status = velocity === 0 ? 'DEAD_STOCK' : doi <= doiThreshold ? 'KRITIS' : 'AMAN';\n  output.push({json:{\n    updated_at:updatedAt,parent_id:p.parent_id,parent_name:p.parent_name,\n    total_sold_30d:p.total_sold_30d,sales_velocity_per_day:velocity,\n    active_stock:p.active_stock,days_of_inventory:doi,status_stok:status,\n    orders_counted:ordersFetched,unmapped_sales_lines:unmappedLines\n  }});\n}\noutput.sort((a,b)=>a.json.days_of_inventory-b.json.days_of_inventory || b.json.sales_velocity_per_day-a.json.sales_velocity_per_day);\nif (output.length === 0) throw new Error('Tidak ada baris hasil kalkulasi; laporan lama tidak akan dibersihkan.');\nreturn output;"
       },
       "id": "6a143180-ef9e-4cc6-bbc2-43401f2b3ff0",
       "name": "Code - Calculate Velocity & DOI",
@@ -432,15 +420,15 @@
     },
     {
       "parameters": {
-        "jsCode": "const allProducts = $input.all().map((i) => i.json);\nconst config = $('Set Config').first().json;\nconst doiThreshold = Number(config.doi_critical_threshold ?? 14);\nconst sheetUrl = `https://docs.google.com/spreadsheets/d/${config.google_sheet_id}`;\n\nfunction escapeHtml(text) {\n  return String(text ?? '')\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;');\n}\n\nlet totalAman = 0;\nlet totalDeadStock = 0;\nlet totalUnitsSold = 0;\nconst criticalProducts = [];\n\nfor (const p of allProducts) {\n  totalUnitsSold += Number(p.total_sold_30d || 0);\n  if (p.status_stok === 'KRITIS') {\n    criticalProducts.push(p);\n  } else if (p.status_stok === 'DEAD_STOCK') {\n    totalDeadStock += 1;\n  } else {\n    totalAman += 1;\n  }\n}\n\nconst top20 = criticalProducts.slice(0, 20);\n\nconst lines = [\n  `<b>🚨 JUBELIO STOCK ALERT (DOI ≤ ${doiThreshold} Hari)</b>`,\n  `Periode: <code>${escapeHtml(config.start_date)}</code> s/d <code>${escapeHtml(config.end_date)}</code>`,\n  `Produk Induk: <b>${allProducts.length}</b> (Kritis: <b>${criticalProducts.length}</b> | Aman: ${totalAman} | Dead: ${totalDeadStock})`,\n  '',\n];\n\nif (totalUnitsSold === 0) {\n  lines.push('⚠️ <b>PERINGATAN DATA:</b> Total penjualan 30 hari terbaca 0 unit. Verifikasi field <code>status</code> dan <code>items</code> pada respons API order Jubelio.');\n} else if (top20.length === 0) {\n  lines.push('✅ Tidak ada produk induk dalam status kritis hari ini.');\n} else {\n  lines.push(`<b>Top ${top20.length} Paling Cepat Habis:</b>`);\n  top20.forEach((p, idx) => {\n    const name = escapeHtml(p.parent_name).slice(0, 48);\n    lines.push(\n      `${idx + 1}. <b>${name}</b>\\n` +\n      `   DOI: <b>${p.days_of_inventory}h</b> | Stok: ${p.active_stock} | Vel: ${p.sales_velocity_per_day}/h (30d: ${p.total_sold_30d})`\n    );\n  });\n}\n\nlines.push('', `📊 <a href=\"${sheetUrl}\">Buka Laporan Lengkap di Google Sheets</a>`);\n\nlet message = lines.join('\\n');\nif (message.length > 4000) {\n  message = message.slice(0, 3920) + `\\n...\\n📊 <a href=\"${sheetUrl}\">Lihat selengkapnya di Google Sheets</a>`;\n}\n\nreturn [\n  {\n    json: {\n      total_processed: allProducts.length,\n      total_critical: criticalProducts.length,\n      total_units_sold: totalUnitsSold,\n      telegram_message: message,\n    },\n  },\n];"
+        "jsCode": "const allProducts = $input.all().map((i) => i.json);\nconst config = $('Code - Freeze Rolling 30-Day Window').first().json;\nconst doiThreshold = Number(config.doi_critical_threshold ?? 14);\nconst sheetUrl = `https://docs.google.com/spreadsheets/d/${config.google_sheet_id}`;\n\nfunction escapeHtml(text) {\n  return String(text ?? '')\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;');\n}\n\nlet totalAman = 0;\nlet totalDeadStock = 0;\nlet totalUnitsSold = 0;\nconst criticalProducts = [];\n\nfor (const p of allProducts) {\n  totalUnitsSold += Number(p.total_sold_30d || 0);\n  if (p.status_stok === 'KRITIS') {\n    criticalProducts.push(p);\n  } else if (p.status_stok === 'DEAD_STOCK') {\n    totalDeadStock += 1;\n  } else {\n    totalAman += 1;\n  }\n}\n\nconst top20 = criticalProducts.slice(0, 20);\n\nconst lines = [\n  `<b>🚨 JUBELIO STOCK ALERT (DOI ≤ ${doiThreshold} Hari)</b>`,\n  `Periode: <code>${escapeHtml(config.start_date)}</code> s/d <code>${escapeHtml(config.end_date)}</code>`,\n  `Produk Induk: <b>${allProducts.length}</b> (Kritis: <b>${criticalProducts.length}</b> | Aman: ${totalAman} | Dead: ${totalDeadStock})`,\n  '',\n];\n\nif (totalUnitsSold === 0) {\n  lines.push('⚠️ <b>PERINGATAN DATA:</b> Total penjualan 30 hari terbaca 0 unit. Verifikasi field <code>status</code> dan <code>items</code> pada respons API order Jubelio.');\n} else if (top20.length === 0) {\n  lines.push('✅ Tidak ada produk induk dalam status kritis hari ini.');\n} else {\n  lines.push(`<b>Top ${top20.length} Paling Cepat Habis:</b>`);\n  top20.forEach((p, idx) => {\n    const name = escapeHtml(p.parent_name).slice(0, 48);\n    lines.push(\n      `${idx + 1}. <b>${name}</b>\\n` +\n      `   DOI: <b>${p.days_of_inventory}h</b> | Stok: ${p.active_stock} | Vel: ${p.sales_velocity_per_day}/h (30d: ${p.total_sold_30d})`\n    );\n  });\n}\n\nlines.push('', `📊 <a href=\"${sheetUrl}\">Buka Laporan Lengkap di Google Sheets</a>`);\n\nlet message = lines.join('\\n');\nif (message.length > 4000) {\n  message = message.slice(0, 3920) + `\\n...\\n📊 <a href=\"${sheetUrl}\">Lihat selengkapnya di Google Sheets</a>`;\n}\n\nreturn [\n  {\n    json: {\n      total_processed: allProducts.length,\n      total_critical: criticalProducts.length,\n      total_units_sold: totalUnitsSold,\n      telegram_message: message,\n    },\n  },\n];"
       },
       "id": "d336566a-d747-4e82-98d1-4a3c73d797bb",
       "name": "Code - Format Telegram Alert",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1840,
-        320
+        2528,
+        400
       ]
     },
     {
@@ -459,8 +447,8 @@
       "type": "n8n-nodes-base.telegram",
       "typeVersion": 1.2,
       "position": [
-        2048,
-        320
+        2736,
+        400
       ],
       "retryOnFail": true,
       "maxTries": 3,
@@ -472,6 +460,109 @@
           "name": "Telegram account"
         }
       }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Bekukan satu timestamp eksekusi dan hitung rolling window tepat 30 x 24 jam.\nconst cfg = $('Set Config').first().json;\nconst end = new Date();\nconst start = new Date(end.getTime() - 30 * 24 * 60 * 60 * 1000);\nfunction jakartaIso(d) {\n  const parts = new Intl.DateTimeFormat('en-CA', {\n    timeZone: 'Asia/Jakarta', year: 'numeric', month: '2-digit', day: '2-digit',\n    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'\n  }).formatToParts(d);\n  const v = Object.fromEntries(parts.map(p => [p.type, p.value]));\n  return `${v.year}-${v.month}-${v.day}T${v.hour}:${v.minute}:${v.second}.000+07:00`;\n}\nreturn [{ json: {\n  ...cfg,\n  window_days: 30,\n  window_start_iso: jakartaIso(start),\n  window_end_iso: jakartaIso(end),\n  start_date: jakartaIso(start),\n  end_date: jakartaIso(end),\n  execution_timestamp: jakartaIso(end)\n}}];"
+      },
+      "id": "a8f2e3a1-4b0e-4b5c-9c6d-7f8a9b0c1d2e",
+      "name": "Code - Freeze Rolling 30-Day Window",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        336,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f0e1d2c3-b4a5-4697-8c0d-1e2f3a4b5c6d",
+              "leftValue": "={{ $json.skip_detail }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b9f3e4b2-5c1f-4c6d-8d7e-8a9b0c1d2e3f",
+      "name": "IF - Has Shipped Order",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1952,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://api2.jubelio.com/sales/orders/' + $json.salesorder_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('HTTP Request - Jubelio Login').first().json.token }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "c0a4f5c3-6d2a-4d7e-9e8f-9b0c1d2e3f4a",
+      "name": "HTTP Request - Fetch Sales Order Detail",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2176,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalisasi respons detail SO; item hanya diambil dari endpoint detail.\nconst details = $input.all();\nconst lines = [];\nconst orderIds = [];\nfor (const item of details) {\n  const d = item.json?.data ?? item.json;\n  const id = d?.salesorder_id ?? d?.id;\n  if (id === undefined || id === null) continue;\n  orderIds.push(String(id));\n  const detailLines = Array.isArray(d.items) ? d.items : [];\n  for (const li of detailLines) {\n    const qty = Number(li.qty_in_base ?? li.qty ?? 0);\n    if (!Number.isFinite(qty) || qty <= 0) continue;\n    lines.push({\n      salesorder_id: String(id),\n      item_group_id: li.item_group_id ?? null,\n      item_id: li.item_id ?? null,\n      item_code: li.item_code ?? null,\n      item_name: li.item_name ?? li.description ?? null,\n      qty\n    });\n  }\n}\nreturn [{ json: {\n  orders_fetched: orderIds.length,\n  order_ids: [...new Set(orderIds)],\n  lines\n}}];"
+      },
+      "id": "d1b5a6d4-7e3b-4e8f-af90-0c1d2e3f4a5b",
+      "name": "Code - Aggregate Shipped Order Details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { orders_fetched: 0, order_ids: [], lines: [] } }];"
+      },
+      "id": "e2c6b7e5-8f4c-4f90-b0a1-1d2e3f4a5b6c",
+      "name": "Code - Empty Order Batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2176,
+        624
+      ]
     }
   ],
   "pinData": {},
@@ -491,7 +582,7 @@
       "main": [
         [
           {
-            "node": "HTTP Request - Jubelio Login",
+            "node": "Code - Freeze Rolling 30-Day Window",
             "type": "main",
             "index": 0
           }
@@ -575,7 +666,7 @@
       "main": [
         [
           {
-            "node": "Wait - Order Rate Limit",
+            "node": "IF - Has Shipped Order",
             "type": "main",
             "index": 0
           }
@@ -598,11 +689,6 @@
         [
           {
             "node": "Google Sheets - Clear Old Report",
-            "type": "main",
-            "index": 0
-          },
-          {
-            "node": "Code - Format Telegram Alert",
             "type": "main",
             "index": 0
           }
@@ -633,7 +719,13 @@
     },
     "Loop - Sheet Batch (500 Rows)": {
       "main": [
-        [],
+        [
+          {
+            "node": "Code - Format Telegram Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Google Sheets - Append Batch",
@@ -670,6 +762,68 @@
         [
           {
             "node": "Telegram - Send Critical Stock Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Freeze Rolling 30-Day Window": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Jubelio Login",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Has Shipped Order": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Fetch Sales Order Detail",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code - Empty Order Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Fetch Sales Order Detail": {
+      "main": [
+        [
+          {
+            "node": "Code - Aggregate Shipped Order Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Aggregate Shipped Order Details": {
+      "main": [
+        [
+          {
+            "node": "Wait - Order Rate Limit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Empty Order Batch": {
+      "main": [
+        [
+          {
+            "node": "Wait - Order Rate Limit",
             "type": "main",
             "index": 0
           }

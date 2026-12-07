@@ -1,0 +1,693 @@
+{
+  "name": "Jubelio Sales Velocity & DOI Monitor (Production v2 - Parent Product)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 1 * * *"
+            }
+          ]
+        }
+      },
+      "id": "22f6182a-64c4-4f60-9d3b-05bb35a4ac29",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cfg-1",
+              "name": "google_sheet_id",
+              "value": "1AbbFUc0Jd7etu2y8mN1qAaoFYhjOVcPi0wZA7nrDGPI",
+              "type": "string"
+            },
+            {
+              "id": "cfg-2",
+              "name": "google_sheet_name",
+              "value": "Velocity_Report",
+              "type": "string"
+            },
+            {
+              "id": "cfg-3",
+              "name": "telegram_chat_id",
+              "value": "-1004489488608",
+              "type": "string"
+            },
+            {
+              "id": "cfg-4",
+              "name": "doi_critical_threshold",
+              "value": 14,
+              "type": "number"
+            },
+            {
+              "id": "cfg-5",
+              "name": "window_days",
+              "value": 30,
+              "type": "number"
+            },
+            {
+              "id": "cfg-6",
+              "name": "order_chunk_days",
+              "value": 5,
+              "type": "number"
+            },
+            {
+              "id": "cfg-7",
+              "name": "start_date",
+              "value": "={{ $now.setZone('Asia/Jakarta').minus({ days: 30 }).toFormat('yyyy-MM-dd') }}",
+              "type": "string"
+            },
+            {
+              "id": "cfg-8",
+              "name": "end_date",
+              "value": "={{ $now.setZone('Asia/Jakarta').toFormat('yyyy-MM-dd') }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a36a2c40-ac51-4f29-9f98-3e561496d112",
+      "name": "Set Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api2.jubelio.com/login",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"email\": \"fahrirvaldy69@gmail.com\",\n  \"password\": \"Fahrirvaldy69@\"\n}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "ea8c95c0-96a7-4f1b-bc3c-1661e4073a42",
+      "name": "HTTP Request - Jubelio Login",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        208
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "url": "https://api2.jubelio.com/inventory/",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "pageSize",
+              "value": "100"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('HTTP Request - Jubelio Login').first().json.token }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "name": "page",
+                    "value": "={{ $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.data || $response.body.data.length < 100 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 120,
+              "requestInterval": 600
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "30891835-4724-4d56-af08-4d0cbe99edfe",
+      "name": "HTTP Request - Fetch Active Stock",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        656,
+        208
+      ],
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Opsional: isi dengan location_code tertentu jika hanya ingin menghitung stok gudang spesifik.\n// Biarkan array kosong [] untuk mengambil total stok gabungan semua lokasi (total_stocks.available).\nconst ALLOWED_LOCATION_CODES = [\n  // '002',\n  // 'MSCiwalk',\n];\n\nconst allowedSet = new Set(ALLOWED_LOCATION_CODES.map((c) => String(c).trim().toUpperCase()));\nconst useLocationFilter = allowedSet.size > 0;\n\nconst pages = $input.all();\nconst rows = [];\n\nfor (const page of pages) {\n  const payload = page.json;\n  if (Array.isArray(payload)) {\n    for (const r of payload) rows.push(r);\n  } else if (Array.isArray(payload?.data)) {\n    for (const r of payload.data) rows.push(r);\n  } else if (Array.isArray(payload?.items)) {\n    for (const r of payload.items) rows.push(r);\n  } else if (payload && typeof payload === 'object' && payload.item_id !== undefined) {\n    rows.push(payload);\n  }\n}\n\nif (rows.length === 0) {\n  throw new Error('Fetch Active Stock mengembalikan 0 data. Eksekusi dihentikan agar Google Sheets tidak tertimpa data kosong.');\n}\n\nconst stockByParent = {};\nconst skuToParent = {};\nconst itemIdToParent = {};\nlet totalSkusRead = 0;\nlet totalActiveStockAll = 0;\n\nfunction extractAvailableStock(inv) {\n  if (useLocationFilter && Array.isArray(inv.location_stocks)) {\n    let sum = 0;\n    for (const loc of inv.location_stocks) {\n      const code = String(loc.location_code ?? '').trim().toUpperCase();\n      if (allowedSet.has(code)) {\n        const avail = Number(loc.available ?? 0);\n        if (Number.isFinite(avail) && avail > 0) sum += avail;\n      }\n    }\n    return sum;\n  }\n\n  // Struktur riil API Jubelio: total_stocks.available\n  if (inv.total_stocks && inv.total_stocks.available !== undefined) {\n    const avail = Number(inv.total_stocks.available);\n    return Number.isFinite(avail) && avail > 0 ? avail : 0;\n  }\n\n  // Fallback: jumlahkan dari location_stocks\n  if (Array.isArray(inv.location_stocks)) {\n    let sum = 0;\n    for (const loc of inv.location_stocks) {\n      const avail = Number(loc.available ?? 0);\n      if (Number.isFinite(avail) && avail > 0) sum += avail;\n    }\n    return sum;\n  }\n\n  const fallback = Number(inv.available_qty ?? inv.available ?? 0);\n  return Number.isFinite(fallback) && fallback > 0 ? fallback : 0;\n}\n\nfor (const inv of rows) {\n  totalSkusRead += 1;\n\n  const parentId = inv.item_group_id ?? inv.item_id ?? inv.item_code;\n  const parentName = inv.item_name ?? `Group-${parentId}`;\n  if (parentId === null || parentId === undefined || String(parentId).trim() === '') continue;\n\n  const key = String(parentId).trim();\n  const stock = extractAvailableStock(inv);\n  totalActiveStockAll += stock;\n\n  if (!stockByParent[key]) {\n    stockByParent[key] = {\n      parent_id: key,\n      parent_name: String(parentName).trim(),\n      active_stock: 0,\n    };\n  }\n  stockByParent[key].active_stock += stock;\n\n  if (inv.item_code) {\n    skuToParent[String(inv.item_code).trim().toUpperCase()] = key;\n  }\n  if (inv.item_id !== undefined && inv.item_id !== null) {\n    itemIdToParent[String(inv.item_id)] = key;\n  }\n}\n\nreturn [\n  {\n    json: {\n      total_skus_read: totalSkusRead,\n      total_parents: Object.keys(stockByParent).length,\n      total_active_stock_all: totalActiveStockAll,\n      stock_by_parent: stockByParent,\n      sku_to_parent: skuToParent,\n      item_id_to_parent: itemIdToParent,\n    },\n  },\n];"
+      },
+      "id": "cc0eda3c-f6b0-4a3f-8b24-a5450933fe95",
+      "name": "Code - Prune & Aggregate Stock",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pecah rentang 30 hari menjadi batch kecil (default 5 hari) agar /sales/v2/orders/ tidak HTTP 500\nconst config = $('Set Config').first().json;\nconst startStr = config.start_date;\nconst endStr = config.end_date;\nconst chunkDays = Math.max(1, Number(config.order_chunk_days ?? 5));\n\nconst startDate = new Date(`${startStr}T00:00:00Z`);\nconst endDate = new Date(`${endStr}T00:00:00Z`);\n\nfunction formatDate(d) {\n  return d.toISOString().slice(0, 10);\n}\n\nconst windows = [];\nlet cursor = new Date(startDate.getTime());\nlet batchIndex = 1;\n\nwhile (cursor <= endDate) {\n  const windowStart = new Date(cursor.getTime());\n  const windowEnd = new Date(cursor.getTime());\n  windowEnd.setUTCDate(windowEnd.getUTCDate() + chunkDays - 1);\n\n  if (windowEnd > endDate) {\n    windowEnd.setTime(endDate.getTime());\n  }\n\n  windows.push({\n    json: {\n      batch_index: batchIndex,\n      window_start: formatDate(windowStart),\n      window_end: formatDate(windowEnd),\n    },\n  });\n\n  cursor = new Date(windowEnd.getTime());\n  cursor.setUTCDate(cursor.getUTCDate() + 1);\n  batchIndex += 1;\n}\n\nreturn windows;"
+      },
+      "id": "4884b2ca-6ee0-46fc-a64c-59e25ea3404a",
+      "name": "Code - Generate 5-Day Order Windows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1104,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "3f1ea82e-50a3-42a6-9ded-23cefe7f2596",
+      "name": "Loop - Order Date Windows",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1312,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api2.jubelio.com/sales/v2/orders/",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "page_size",
+              "value": "100"
+            },
+            {
+              "name": "transaction_date_to",
+              "value": "={{ $json.window_end }}"
+            },
+            {
+              "name": "transaction_date_from",
+              "value": "={{ $json.window_start }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('HTTP Request - Jubelio Login').first().json.token }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "name": "page",
+                    "value": "={{ $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.data || $response.body.data.length < 100 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 80,
+              "requestInterval": 700
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "4e10cb1b-2f1c-414f-b5fe-e00430c58644",
+      "name": "HTTP Request - Fetch Sales Orders (Window)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1536,
+        528
+      ],
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 4000
+    },
+    {
+      "parameters": {
+        "jsCode": "// ==========================================================================\n// KONFIGURASI STATUS ORDER VALID (Case-Insensitive)\n// Aktifkan 'SELESAI' / 'COMPLETED' dengan menghapus tanda komentar (//)\n// ==========================================================================\nconst VALID_ORDER_STATUSES = new Set([\n  'DIPROSES',\n  'IN PROCESS',\n  'SIAP DIPROSES',\n  'READY TO SHIP',\n  'DIKIRIM',\n  'SHIPPED',\n  'DALAM PENGIRIMAN',\n  // 'SELESAI',\n  // 'COMPLETED',\n]);\n\nconst pages = $input.all();\nconst orders = [];\n\nfor (const page of pages) {\n  const payload = page.json;\n  if (Array.isArray(payload)) {\n    for (const r of payload) orders.push(r);\n  } else if (Array.isArray(payload?.data)) {\n    for (const r of payload.data) orders.push(r);\n  } else if (Array.isArray(payload?.items)) {\n    for (const r of payload.items) orders.push(r);\n  } else if (payload && typeof payload === 'object' && (payload.salesorder_id || payload.id || payload.items)) {\n    orders.push(payload);\n  }\n}\n\nconst prunedLines = [];\nlet matchedOrders = 0;\nlet ordersWithoutItems = 0;\n\nfor (const order of orders) {\n  const rawStatus = String(\n    order.internal_status ?? order.status ?? order.order_status ?? ''\n  ).trim().toUpperCase();\n\n  if (!VALID_ORDER_STATUSES.has(rawStatus)) continue;\n  matchedOrders += 1;\n\n  const lineItems = Array.isArray(order.items)\n    ? order.items\n    : Array.isArray(order.order_items)\n      ? order.order_items\n      : [];\n\n  if (lineItems.length === 0) {\n    ordersWithoutItems += 1;\n    continue;\n  }\n\n  for (const li of lineItems) {\n    const qty = Number(li.qty ?? li.quantity ?? li.qty_in_base ?? 0);\n    if (!Number.isFinite(qty) || qty <= 0) continue;\n\n    prunedLines.push({\n      item_group_id: li.item_group_id ?? null,\n      item_group_name: li.item_group_name ?? null,\n      item_id: li.item_id ?? null,\n      item_code: li.item_code ?? li.sku ?? null,\n      item_name: li.item_name ?? li.description ?? null,\n      qty,\n    });\n  }\n}\n\n// Selalu kembalikan tepat 1 item ringkas agar loop tetap berjalan deterministik\nreturn [\n  {\n    json: {\n      matched_orders: matchedOrders,\n      orders_without_items: ordersWithoutItems,\n      lines: prunedLines,\n    },\n  },\n];"
+      },
+      "id": "3ea6ac5b-bc29-4924-a0ec-2d5e635cb628",
+      "name": "Code - Prune Window Orders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "id": "99d9af71-a8af-44a4-a400-ba07d5d63205",
+      "name": "Wait - Order Rate Limit",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1984,
+        528
+      ],
+      "webhookId": "402f10d9-aa91-4409-8bf2-87bcce8f328f"
+    },
+    {
+      "parameters": {
+        "jsCode": "const config = $('Set Config').first().json;\nconst stockData = $('Code - Prune & Aggregate Stock').first().json;\nconst windowBatches = $input.all().map((i) => i.json);\n\nconst windowDays = Number(config.window_days ?? 30);\nconst doiThreshold = Number(config.doi_critical_threshold ?? 14);\nconst updatedAt = new Date().toLocaleString('sv-SE', { timeZone: 'Asia/Jakarta' }) + ' WIB';\n\nconst skuToParent = stockData.sku_to_parent || {};\nconst itemIdToParent = stockData.item_id_to_parent || {};\n\n// Clone map stok induk\nconst parentMap = new Map();\nfor (const [parentId, info] of Object.entries(stockData.stock_by_parent || {})) {\n  parentMap.set(parentId, {\n    parent_id: parentId,\n    parent_name: info.parent_name,\n    active_stock: Number(info.active_stock || 0),\n    total_sold_30d: 0,\n  });\n}\n\n// Gabungkan penjualan dari seluruh 6 batch window\nfor (const batch of windowBatches) {\n  const lines = Array.isArray(batch.lines) ? batch.lines : [];\n  for (const li of lines) {\n    const qty = Number(li.qty || 0);\n    if (!Number.isFinite(qty) || qty <= 0) continue;\n\n    const itemIdKey = li.item_id !== null && li.item_id !== undefined ? String(li.item_id) : null;\n    const skuKey = li.item_code ? String(li.item_code).trim().toUpperCase() : null;\n\n    const resolvedParentId =\n      (li.item_group_id !== null && li.item_group_id !== undefined ? String(li.item_group_id).trim() : null) ||\n      (itemIdKey && itemIdToParent[itemIdKey]) ||\n      (skuKey && skuToParent[skuKey]) ||\n      itemIdKey ||\n      skuKey;\n\n    if (!resolvedParentId) continue;\n\n    if (!parentMap.has(resolvedParentId)) {\n      parentMap.set(resolvedParentId, {\n        parent_id: resolvedParentId,\n        parent_name: String(li.item_group_name || li.item_name || `Group-${resolvedParentId}`).trim(),\n        active_stock: 0,\n        total_sold_30d: 0,\n      });\n    }\n    parentMap.get(resolvedParentId).total_sold_30d += qty;\n  }\n}\n\n// Hitung Sales Velocity & Days of Inventory\nconst output = [];\nfor (const entry of parentMap.values()) {\n  const velocity = Number((entry.total_sold_30d / windowDays).toFixed(2));\n  const doi = velocity === 0 ? 999 : Number((entry.active_stock / velocity).toFixed(2));\n\n  let statusStok = 'AMAN';\n  if (velocity === 0) {\n    statusStok = 'DEAD_STOCK';\n  } else if (doi <= doiThreshold) {\n    statusStok = 'KRITIS';\n  }\n\n  output.push({\n    json: {\n      updated_at: updatedAt,\n      parent_id: entry.parent_id,\n      parent_name: entry.parent_name,\n      total_sold_30d: entry.total_sold_30d,\n      sales_velocity_per_day: velocity,\n      active_stock: entry.active_stock,\n      days_of_inventory: doi,\n      status_stok: statusStok,\n    },\n  });\n}\n\noutput.sort((a, b) => {\n  if (a.json.days_of_inventory !== b.json.days_of_inventory) {\n    return a.json.days_of_inventory - b.json.days_of_inventory;\n  }\n  return b.json.sales_velocity_per_day - a.json.sales_velocity_per_day;\n});\n\nreturn output;"
+      },
+      "id": "6a143180-ef9e-4cc6-bbc2-43401f2b3ff0",
+      "name": "Code - Calculate Velocity & DOI",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1584,
+        144
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "clear",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Set Config').first().json.google_sheet_id }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "={{ $('Set Config').first().json.google_sheet_name }}",
+          "mode": "name"
+        },
+        "keepFirstRow": true
+      },
+      "id": "819997de-65ed-4f31-943c-b1704b462f6a",
+      "name": "Google Sheets - Clear Old Report",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1840,
+        0
+      ],
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "D8UxRrAKPM8ZvdQX",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Kembalikan seluruh baris hasil kalkulasi setelah sheet selesai dibersihkan\nreturn $('Code - Calculate Velocity & DOI').all();"
+      },
+      "id": "5dd0c4d7-779c-4217-88a3-1fd8ec721ba8",
+      "name": "Code - Pass Rows to Sheet Batch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2064,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 500,
+        "options": {}
+      },
+      "id": "9387f8af-ea9e-40cd-bd68-89f3c1443914",
+      "name": "Loop - Sheet Batch (500 Rows)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2288,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "={{ $('Set Config').first().json.google_sheet_id }}",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "={{ $('Set Config').first().json.google_sheet_name }}",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "USER_ENTERED"
+        }
+      },
+      "id": "d239f759-6c64-4417-975a-49a061267982",
+      "name": "Google Sheets - Append Batch",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2528,
+        128
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "D8UxRrAKPM8ZvdQX",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "id": "e0130c95-ce15-4d56-9a09-8f69a7ea8f9f",
+      "name": "Wait - Sheet Rate Limit",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2736,
+        128
+      ],
+      "webhookId": "ee0dc9a3-1a74-4860-b6f7-b57b82174d5b"
+    },
+    {
+      "parameters": {
+        "jsCode": "const allProducts = $input.all().map((i) => i.json);\nconst config = $('Set Config').first().json;\nconst doiThreshold = Number(config.doi_critical_threshold ?? 14);\nconst sheetUrl = `https://docs.google.com/spreadsheets/d/${config.google_sheet_id}`;\n\nfunction escapeHtml(text) {\n  return String(text ?? '')\n    .replace(/&/g, '&amp;')\n    .replace(/</g, '&lt;')\n    .replace(/>/g, '&gt;');\n}\n\nlet totalAman = 0;\nlet totalDeadStock = 0;\nlet totalUnitsSold = 0;\nconst criticalProducts = [];\n\nfor (const p of allProducts) {\n  totalUnitsSold += Number(p.total_sold_30d || 0);\n  if (p.status_stok === 'KRITIS') {\n    criticalProducts.push(p);\n  } else if (p.status_stok === 'DEAD_STOCK') {\n    totalDeadStock += 1;\n  } else {\n    totalAman += 1;\n  }\n}\n\nconst top20 = criticalProducts.slice(0, 20);\n\nconst lines = [\n  `<b>🚨 JUBELIO STOCK ALERT (DOI ≤ ${doiThreshold} Hari)</b>`,\n  `Periode: <code>${escapeHtml(config.start_date)}</code> s/d <code>${escapeHtml(config.end_date)}</code>`,\n  `Produk Induk: <b>${allProducts.length}</b> (Kritis: <b>${criticalProducts.length}</b> | Aman: ${totalAman} | Dead: ${totalDeadStock})`,\n  '',\n];\n\nif (totalUnitsSold === 0) {\n  lines.push('⚠️ <b>PERINGATAN DATA:</b> Total penjualan 30 hari terbaca 0 unit. Verifikasi field <code>status</code> dan <code>items</code> pada respons API order Jubelio.');\n} else if (top20.length === 0) {\n  lines.push('✅ Tidak ada produk induk dalam status kritis hari ini.');\n} else {\n  lines.push(`<b>Top ${top20.length} Paling Cepat Habis:</b>`);\n  top20.forEach((p, idx) => {\n    const name = escapeHtml(p.parent_name).slice(0, 48);\n    lines.push(\n      `${idx + 1}. <b>${name}</b>\\n` +\n      `   DOI: <b>${p.days_of_inventory}h</b> | Stok: ${p.active_stock} | Vel: ${p.sales_velocity_per_day}/h (30d: ${p.total_sold_30d})`\n    );\n  });\n}\n\nlines.push('', `📊 <a href=\"${sheetUrl}\">Buka Laporan Lengkap di Google Sheets</a>`);\n\nlet message = lines.join('\\n');\nif (message.length > 4000) {\n  message = message.slice(0, 3920) + `\\n...\\n📊 <a href=\"${sheetUrl}\">Lihat selengkapnya di Google Sheets</a>`;\n}\n\nreturn [\n  {\n    json: {\n      total_processed: allProducts.length,\n      total_critical: criticalProducts.length,\n      total_units_sold: totalUnitsSold,\n      telegram_message: message,\n    },\n  },\n];"
+      },
+      "id": "d336566a-d747-4e82-98d1-4a3c73d797bb",
+      "name": "Code - Format Telegram Alert",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1840,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Set Config').first().json.telegram_chat_id }}",
+        "text": "={{ $json.telegram_message }}",
+        "additionalFields": {
+          "appendAttribution": false,
+          "disable_web_page_preview": true,
+          "parse_mode": "HTML",
+          "message_thread_id": 626
+        }
+      },
+      "id": "d9bdf97d-7301-47d2-b1d1-a9fa20cdbd3f",
+      "name": "Telegram - Send Critical Stock Alert",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2048,
+        320
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "webhookId": "e9ea5722-1f52-477a-82a2-5dab7b442820",
+      "credentials": {
+        "telegramApi": {
+          "id": "4YUSK91CdCEfW9JP",
+          "name": "Telegram account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Set Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Set Config": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Jubelio Login",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Jubelio Login": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Fetch Active Stock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Fetch Active Stock": {
+      "main": [
+        [
+          {
+            "node": "Code - Prune & Aggregate Stock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Prune & Aggregate Stock": {
+      "main": [
+        [
+          {
+            "node": "Code - Generate 5-Day Order Windows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Generate 5-Day Order Windows": {
+      "main": [
+        [
+          {
+            "node": "Loop - Order Date Windows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop - Order Date Windows": {
+      "main": [
+        [
+          {
+            "node": "Code - Calculate Velocity & DOI",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP Request - Fetch Sales Orders (Window)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Fetch Sales Orders (Window)": {
+      "main": [
+        [
+          {
+            "node": "Code - Prune Window Orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Prune Window Orders": {
+      "main": [
+        [
+          {
+            "node": "Wait - Order Rate Limit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait - Order Rate Limit": {
+      "main": [
+        [
+          {
+            "node": "Loop - Order Date Windows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Calculate Velocity & DOI": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets - Clear Old Report",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Code - Format Telegram Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets - Clear Old Report": {
+      "main": [
+        [
+          {
+            "node": "Code - Pass Rows to Sheet Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Pass Rows to Sheet Batch": {
+      "main": [
+        [
+          {
+            "node": "Loop - Sheet Batch (500 Rows)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop - Sheet Batch (500 Rows)": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Google Sheets - Append Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets - Append Batch": {
+      "main": [
+        [
+          {
+            "node": "Wait - Sheet Rate Limit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait - Sheet Rate Limit": {
+      "main": [
+        [
+          {
+            "node": "Loop - Sheet Batch (500 Rows)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Format Telegram Alert": {
+      "main": [
+        [
+          {
+            "node": "Telegram - Send Critical Stock Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "15c9da30-3a1b-44e8-bb91-98233d8adbf6",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "0b4aa9617f9574b6a20e59eb4885239c9f327a0ce79c1792d79e58c9c4a10262"
+  },
+  "nodeGroups": [],
+  "id": "OfbvBeiZF0JgUKqU",
+  "tags": []
+}

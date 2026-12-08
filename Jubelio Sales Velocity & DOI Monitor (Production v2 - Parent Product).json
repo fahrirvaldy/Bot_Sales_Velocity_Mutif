@@ -106,6 +106,14 @@
             {
               "name": "pageSize",
               "value": "200"
+            },
+            {
+              "name": "sortBy",
+              "value": "item_id"
+            },
+            {
+              "name": "sortDirection",
+              "value": "ASC"
             }
           ]
         },
@@ -203,6 +211,14 @@
             {
               "name": "page_size",
               "value": "100"
+            },
+            {
+              "name": "sort_direction",
+              "value": "ASC"
+            },
+            {
+              "name": "sort_by",
+              "value": "salesorder_id"
             },
             {
               "name": "transaction_date_from",

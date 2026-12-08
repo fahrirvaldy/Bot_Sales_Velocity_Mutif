@@ -148,7 +148,7 @@
                 ]
               },
               "paginationCompleteWhen": "other",
-              "completeExpression": "={{ !$response.body.data || $response.body.data.length < 200 }}",
+              "completeExpression": "={{ !$response.body.data || $response.body.data.length < Number($('Set Config').first().json.inventory_page_size || 200) }}",
               "limitPagesFetched": true,
               "maxRequests": 301,
               "requestInterval": 250

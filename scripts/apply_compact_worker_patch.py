@@ -181,6 +181,7 @@ for (const [id, info] of Object.entries(stockData.stock_by_parent)) {
   parentMap.set(String(id), {
     parent_id:String(id),
     parent_name:String(info.parent_name || 'Group-' + id),
+    parent_name_source:String(info.parent_name_source || 'UNKNOWN'),
     active_stock:active,
     total_sold_30d:0
   });
@@ -244,6 +245,7 @@ for (const p of parentMap.values()) {
     updated_at:config.execution_timestamp + ' WIB',
     parent_id:p.parent_id,
     parent_name:p.parent_name,
+    parent_name_source:p.parent_name_source,
     total_sold_30d:p.total_sold_30d,
     sales_velocity_per_day:velocity,
     active_stock:p.active_stock,
@@ -298,6 +300,7 @@ const summaryRow = {
   updated_at:config.execution_timestamp + ' WIB',
   parent_id:'',
   parent_name:'RINGKASAN EKSEKUSI',
+  parent_name_source:'',
   total_sold_30d:'',
   sales_velocity_per_day:'',
   active_stock:'',

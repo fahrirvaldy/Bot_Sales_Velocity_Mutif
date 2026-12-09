@@ -54,8 +54,9 @@ Branch: `hardening/production-readiness-2026-12-09`
 
 ## Not verified yet
 
-- The Python patcher and static validator have not been observed completing in the user's local environment or through a confirmed GitHub Actions run.
+- The Python patcher and static validator completed successfully in GitHub Actions run #7 (job `validate`); logs reported `PASS` for workflow JSON, node connections, embedded JavaScript, patcher syntax, auth-node preservation, and generated-parent wiring. This does not substitute for the user's local n8n import or a live API run.
 - The new Worker JSON still requires the trigger input fields to be defined in n8n as described in the integration guide. The exact UI-export schema was not available in this branch's source documents.
+- The generated parent includes `Code - Pass Execution Summary` between the clear and append summary nodes, so the single summary object is reconstructed from the builder node after the clear operation.
 - No live request was made to Jubelio.
 - No live n8n Cloud execution was performed.
 - No Google Sheets staging write or Telegram delivery was performed.

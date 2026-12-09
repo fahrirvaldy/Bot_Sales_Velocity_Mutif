@@ -115,6 +115,7 @@ def validate():
             "Execute Workflow - Daily Sales Worker",
             "Code - Calculate Velocity & DOI",
             "Code - Build Execution Summary",
+            "Code - Pass Execution Summary",
             "Google Sheets - Clear Old Execution Summary",
             "Google Sheets - Append Execution Summary",
         }

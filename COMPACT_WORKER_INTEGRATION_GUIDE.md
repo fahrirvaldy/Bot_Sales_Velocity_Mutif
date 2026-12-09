@@ -49,6 +49,7 @@ These are conservative starting settings after the reported HTTP 429 error. A 42
 2. Use the **original Production v2 Parent export** that was used as the input to the earlier compact patch and that still contains the node `Code - Generate 5-Day Order Windows`. Keep the export on your own computer because it contains the current login configuration. Back up the currently running compact Parent separately. Do not pass an already-patched compact Parent export to this baseline patcher; it expects the original node layout.
 3. If earlier compact Workers already exist in n8n, rename those previous versions (for example, add `- previous` to their names) or update them in place. Then import the two updated Worker JSON files into the same n8n workspace/project as Parent so you can clearly identify the hardened versions.
 4. Open each Worker's `When Executed by Another Workflow` node and configure the fields listed above. Save both Workers.
+5. Run `python scripts/validate_compact_workers.py` locally and confirm it exits successfully.
 6. Run the local patcher against that original local Parent export:
 
 ```bash

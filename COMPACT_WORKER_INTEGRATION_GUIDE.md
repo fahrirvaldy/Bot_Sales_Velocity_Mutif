@@ -57,7 +57,7 @@ This is a conservative starting point based on the 429 response previously obser
 ## Report structure
 
 The patched parent outputs:
-- One first row with `record_type = EXECUTION_SUMMARY`. Run-level counts and pagination diagnostics appear once on this row.
+- One first row with `record_type = EXECUTION_SUMMARY`. Run-level counts and pagination diagnostics appear once on this row, including parent mapping validation and how many parent names matched a master inventory item versus used a member-SKU fallback.
 - One row per parent product with `record_type = PRODUCT`. Product-level sales, stock, velocity, DOI, and status appear on these rows.
 
 Telegram now labels the alert list `Top DOI Terendah — Prioritas Restock`, which matches the current sort order (lowest DOI first). It does not claim that the list is ranked by sales velocity.
@@ -68,7 +68,7 @@ Telegram now labels the alert list `Top DOI Terendah — Prioritas Restock`, whi
 - Rolling period is exactly 30 × 24 hours and is frozen at the parent execution timestamp in Asia/Jakarta.
 - Adjacent daily request windows overlap by one second; duplicate order IDs are deduplicated and conflicting duplicate summaries fail the calculation.
 - Quantity prefers `qty_in_base` and falls back to `qty`.
-- Product parent is `item_group_id`; if absent, `item_id` is the standalone parent identifier.
+- Product parent is `item_group_id`; if absent, `item_id` is the standalone parent identifier. Sales parent IDs must exist in the inventory parent map or the report fails closed. Parent display names prefer an inventory row whose `item_id` matches the parent; otherwise the worker records a member-SKU fallback for review.
 - Stok is aggregated from all warehouses.
 - DOI threshold defaults to 14 days; no-sales products retain the agreed `DEAD_STOCK` / DOI 999 rule.
 - The report is not written until inventory and all daily sales summaries pass internal completeness checks.

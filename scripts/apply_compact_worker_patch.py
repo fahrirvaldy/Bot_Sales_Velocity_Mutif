@@ -275,6 +275,8 @@ for (const p of parentMap.values()) {
     total_units_sold:'',
     period_start:'',
     period_end:'',
+    period_start_iso:'',
+    period_end_iso:'',
     doi_critical_threshold:'',
     workflow_validation_status:'',
     source_reconciliation_status:''
@@ -330,6 +332,8 @@ const summaryRow = {
   total_units_sold:totalUnitsSold,
   period_start:config.start_date,
   period_end:config.end_date,
+  period_start_iso:config.window_start_iso,
+  period_end_iso:config.window_end_iso,
   doi_critical_threshold:doiThreshold,
   workflow_validation_status:'PASS_INTERNAL_CHECKS',
   source_reconciliation_status:'PENDING_EXTERNAL_RECONCILIATION'

@@ -11,7 +11,37 @@
         0,
         240
       ],
-      "parameters": {}
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "token",
+              "type": "string"
+            },
+            {
+              "name": "batch_index",
+              "type": "number"
+            },
+            {
+              "name": "window_start",
+              "type": "string"
+            },
+            {
+              "name": "window_end",
+              "type": "string"
+            },
+            {
+              "name": "nominal_window_start",
+              "type": "string"
+            },
+            {
+              "name": "nominal_window_end",
+              "type": "string"
+            }
+          ]
+        }
+      }
     },
     {
       "id": "2b3c4d5e-2222-4bbb-8ccc-222222222222",

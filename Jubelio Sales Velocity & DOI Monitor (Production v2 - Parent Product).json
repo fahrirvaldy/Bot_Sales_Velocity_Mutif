@@ -105,10 +105,89 @@
     },
     {
       "parameters": {
-        "jsCode": "// Rolling 30 hari dibagi menjadi window harian; overlap 1 detik tidak menggeser batas nominal chunk berikutnya.\nconst cfg = $('Code - Freeze Rolling 30-Day Window').first().json;\nconst startMs = Date.parse(cfg.window_start_iso);\nconst endMs = Date.parse(cfg.window_end_iso);\nconst chunkMs = Math.max(1, Number(cfg.order_chunk_days ?? 1)) * 24 * 60 * 60 * 1000;\nconst overlapMs = 1000;\n\nif (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {\n  throw new Error('Rolling window timestamp tidak valid.');\n}\nif (!Number.isFinite(chunkMs) || chunkMs <= 0) {\n  throw new Error('order_chunk_days harus lebih besar dari nol.');\n}\n\nconst windows = [];\nlet nominalStart = startMs;\nlet batchIndex = 1;\n\nwhile (nominalStart < endMs) {\n  const nominalEnd = Math.min(nominalStart + chunkMs, endMs);\n  const requestStart = batchIndex === 1 ? nominalStart : Math.max(startMs, nominalStart - overlapMs);\n  windows.push({json:{\n    batch_index:batchIndex++,\n    window_start:new Date(requestStart).toISOString(),\n    window_end:new Date(nominalEnd).toISOString(),\n    nominal_window_start:new Date(nominalStart).toISOString(),\n    nominal_window_end:new Date(nominalEnd).toISOString()\n  }});\n  nominalStart = nominalEnd;\n}\nreturn windows;"
+        "url": "https://api2.jubelio.com/inventory/",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "pageSize",
+              "value": "={{ $('Set Config').first().json.inventory_page_size }}"
+            },
+            {
+              "name": "sortBy",
+              "value": "item_id"
+            },
+            {
+              "name": "sortDirection",
+              "value": "ASC"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('HTTP Request - Jubelio Login').first().json.token }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "name": "page",
+                    "value": "={{ $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.data || $response.body.data.length < Number($('Set Config').first().json.inventory_page_size || 200) }}",
+              "limitPagesFetched": true,
+              "maxRequests": 301,
+              "requestInterval": 250
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "30891835-4724-4d56-af08-4d0cbe99edfe",
+      "name": "HTTP Request - Fetch Active Stock",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        656,
+        208
+      ],
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 3000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Konsolidasi stok semua gudang dan validasi kelengkapan pagination.\n// Endpoint inventori tidak mendokumentasikan totalCount; halaman terakhir harus berisi < PAGE_SIZE baris.\nconst config = $('Set Config').first().json;\nconst PAGE_SIZE = Number(config.inventory_page_size ?? 200);\nconst MAX_DATA_PAGES = 300;\nconst MAX_REQUESTS = MAX_DATA_PAGES + 1; // Request ekstra untuk konfirmasi akhir kosong saat jumlah produk tepat kelipatan page size.\nif (!Number.isInteger(PAGE_SIZE) || PAGE_SIZE < 1 || PAGE_SIZE > 200) {\n  throw new Error('inventory_page_size harus bilangan bulat antara 1 dan 200 sesuai dokumentasi API Jubelio.');\n}\nconst ALLOWED_LOCATION_CODES = []; // Kosong = seluruh gudang.\nconst allowedSet = new Set(ALLOWED_LOCATION_CODES.map(v => String(v).trim().toUpperCase()));\nconst useLocationFilter = allowedSet.size > 0;\n\nconst inputPages = $input.all().map(i => i.json);\nconst responsePages = [];\nconst rows = [];\nfor (const payload of inputPages) {\n  if (Array.isArray(payload)) {\n    responsePages.push(payload);\n    rows.push(...payload);\n  } else if (Array.isArray(payload?.data)) {\n    responsePages.push(payload.data);\n    rows.push(...payload.data);\n  } else if (Array.isArray(payload?.items)) {\n    responsePages.push(payload.items);\n    rows.push(...payload.items);\n  } else if (payload && typeof payload === 'object' && payload.item_id !== undefined) {\n    rows.push(payload);\n  }\n}\n\nif (responsePages.length === 0) {\n  throw new Error('Respons inventori tidak berisi envelope data[] per halaman; kelengkapan pagination tidak dapat diverifikasi. Laporan tidak ditulis.');\n}\nconst lastPageCount = responsePages[responsePages.length - 1].length;\nconst nonEmptyPages = responsePages.filter(page => page.length > 0).length;\n\n// Semua halaman sebelum halaman terakhir harus penuh.\nfor (let i = 0; i < responsePages.length - 1; i++) {\n  if (responsePages[i].length !== PAGE_SIZE) {\n    throw new Error(\n      'Halaman inventori ke-' + (i + 1) + ' hanya berisi ' + responsePages[i].length +\n      ' dari ' + PAGE_SIZE + ' baris sebelum halaman terakhir. Kelengkapan data tidak dapat dibuktikan; laporan tidak ditulis.'\n    );\n  }\n}\n\n// Maksimal 300 halaman data. Request ke-301 hanya mengonfirmasi akhir kosong jika jumlah produk tepat kelipatan PAGE_SIZE.\nif (nonEmptyPages > MAX_DATA_PAGES) {\n  throw new Error(\n    'Inventori melebihi batas aman ' + MAX_DATA_PAGES + ' halaman data (' +\n    nonEmptyPages + ' halaman berisi produk). Proses perlu dipartisi; laporan tidak ditulis.'\n  );\n}\nif (responsePages.length >= MAX_REQUESTS && lastPageCount >= PAGE_SIZE) {\n  throw new Error(\n    'Pagination inventori mencapai batas request ' + MAX_REQUESTS + ' dan halaman terakhir masih penuh (' +\n    lastPageCount + ' produk). API inventori tidak menyediakan totalCount, sehingga masih mungkin ada halaman berikutnya. ' +\n    'Laporan tidak ditulis.'\n  );\n}\nif (lastPageCount >= PAGE_SIZE) {\n  throw new Error(\n    'Pagination inventori belum mencapai halaman akhir parsial/kosong. Halaman diterima: ' +\n    responsePages.length + '; jumlah produk: ' + rows.length + '; batas data: ' + MAX_DATA_PAGES +\n    ' halaman. Laporan tidak ditulis.'\n  );\n}\nif (rows.length === 0) {\n  throw new Error('Fetch Active Stock mengembalikan 0 produk. Laporan lama dipertahankan.');\n}\n\nconst stockByParent = {};\nconst skuToParent = {};\nconst itemIdToParent = {};\nconst seenItemIds = new Set();\nlet totalActiveStockAll = 0;\nlet duplicateInventoryRows = 0;\nlet rowsWithoutStableId = 0;\nlet negativeAvailableRows = 0;\n\nfunction readAvailableStock(inv) {\n  if (inv.total_stocks && inv.total_stocks.available !== undefined && inv.total_stocks.available !== null) {\n    const value = Number(inv.total_stocks.available);\n    if (!Number.isFinite(value)) throw new Error('Nilai total_stocks.available bukan angka untuk item_id ' + inv.item_id);\n    if (value < 0) negativeAvailableRows++;\n    return Math.max(0, value);\n  }\n  if (Array.isArray(inv.location_stocks)) {\n    let sum = 0;\n    for (const loc of inv.location_stocks) {\n      if (loc.available === undefined || loc.available === null || !Number.isFinite(Number(loc.available))) {\n        throw new Error('location_stocks.available tidak valid untuk item_id ' + inv.item_id);\n      }\n      const value = Number(loc.available);\n      if (value < 0) negativeAvailableRows++;\n      if (useLocationFilter) {\n        const code = String(loc.location_code ?? '').trim().toUpperCase();\n        if (allowedSet.has(code)) sum += Math.max(0, value);\n      } else {\n        sum += Math.max(0, value);\n      }\n    }\n    return sum;\n  }\n  throw new Error('Field total_stocks.available dan location_stocks tidak tersedia untuk item_id ' + inv.item_id + '. Stok tidak boleh diasumsikan nol.');\n}\n\nfor (const inv of rows) {\n  const itemId = inv.item_id === undefined || inv.item_id === null ? null : String(inv.item_id).trim();\n  const sku = inv.item_code ? String(inv.item_code).trim().toUpperCase() : null;\n  const stableKey = itemId || (sku ? 'SKU:' + sku : null);\n  if (!stableKey) {\n    rowsWithoutStableId++;\n    throw new Error('Produk inventori tidak memiliki item_id maupun item_code. Laporan tidak ditulis.');\n  }\n  if (seenItemIds.has(stableKey)) {\n    duplicateInventoryRows++;\n    throw new Error(\n      'item_id/SKU inventori duplikat ditemukan (' + stableKey +\n      '). Pagination mungkin bergeser atau respons mengandung duplikasi; laporan tidak ditulis.'\n    );\n  }\n  seenItemIds.add(stableKey);\n\n  const groupId = inv.item_group_id === undefined || inv.item_group_id === null || String(inv.item_group_id).trim() === ''\n    ? null : String(inv.item_group_id).trim();\n  const parentId = groupId || itemId || (sku ? 'SKU:' + sku : null);\n  if (!parentId) throw new Error('ID parent produk tidak dapat ditentukan untuk item ' + stableKey);\n\n  const stock = readAvailableStock(inv);\n  totalActiveStockAll += stock;\n  if (!stockByParent[parentId]) {\n    stockByParent[parentId] = {\n      parent_id:parentId,\n      parent_name:String(inv.item_name || 'Group-' + parentId).trim(),\n      active_stock:0,\n      inventory_item_count:0\n    };\n  }\n  stockByParent[parentId].active_stock += stock;\n  stockByParent[parentId].inventory_item_count += 1;\n\n  if (itemId) {\n    if (itemIdToParent[itemId] && itemIdToParent[itemId] !== parentId) {\n      throw new Error('Konflik mapping item_id ' + itemId + ' ke lebih dari satu parent.');\n    }\n    itemIdToParent[itemId] = parentId;\n  }\n  if (sku) {\n    if (skuToParent[sku] && skuToParent[sku] !== parentId) {\n      throw new Error('Konflik mapping item_code ' + sku + ' ke lebih dari satu parent.');\n    }\n    skuToParent[sku] = parentId;\n  }\n}\n\nif (Object.keys(stockByParent).length === 0) {\n  throw new Error('Tidak ada parent produk yang berhasil dipetakan dari inventori. Laporan lama dipertahankan.');\n}\n\nreturn [{\n  json:{\n    inventory_pages_read:nonEmptyPages,\n    inventory_requests_read:responsePages.length,\n    inventory_page_size:PAGE_SIZE,\n    inventory_last_page_rows:lastPageCount,\n    inventory_rows_read:seenItemIds.size,\n    duplicate_inventory_rows:duplicateInventoryRows,\n    rows_without_stable_id:rowsWithoutStableId,\n    negative_available_rows:negativeAvailableRows,\n    total_parents:Object.keys(stockByParent).length,\n    total_active_stock_all:totalActiveStockAll,\n    stock_by_parent:stockByParent,\n    sku_to_parent:skuToParent,\n    item_id_to_parent:itemIdToParent\n  }\n}];"
+      },
+      "id": "cc0eda3c-f6b0-4a3f-8b24-a5450933fe95",
+      "name": "Code - Prune & Aggregate Stock",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Rolling 30 hari dibagi menjadi window yang overlap 1 detik untuk melindungi batas waktu.\nconst cfg = $('Code - Freeze Rolling 30-Day Window').first().json;\nconst startMs = Date.parse(cfg.window_start_iso);\nconst endMs = Date.parse(cfg.window_end_iso);\nconst chunkMs = Math.max(1, Number(cfg.order_chunk_days ?? 5)) * 24 * 60 * 60 * 1000;\nconst overlapMs = 1000;\nif (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {\n  throw new Error('Rolling window timestamp tidak valid.');\n}\nconst windows = [];\nlet cursor = startMs;\nlet batchIndex = 1;\nwhile (cursor < endMs) {\n  const next = Math.min(cursor + chunkMs, endMs);\n  windows.push({json:{\n    batch_index:batchIndex++,\n    window_start:new Date(cursor).toISOString(),\n    window_end:new Date(next).toISOString()\n  }});\n  if (next >= endMs) break;\n  cursor = Math.max(cursor + 1, next - overlapMs);\n}\nreturn windows;"
       },
       "id": "4884b2ca-6ee0-46fc-a64c-59e25ea3404a",
-      "name": "Code - Generate Daily Order Windows",
+      "name": "Code - Generate 5-Day Order Windows",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
@@ -225,14 +304,14 @@
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
       "position": [
-        2624,
-        432
+        1984,
+        528
       ],
       "webhookId": "402f10d9-aa91-4409-8bf2-87bcce8f328f"
     },
     {
       "parameters": {
-        "jsCode": "// Hitung Sales Velocity dan DOI dari ringkasan order yang sudah dikompresi per parent.\n// Memori node ini hanya memuat ringkasan SKU/parent, bukan seluruh detail API order.\nconst config = $('Code - Freeze Rolling 30-Day Window').first().json;\nconst stockData = $('Execute Workflow - Compact Inventory Worker').first().json;\nconst dailySummaries = $input.all().map(i => i.json);\nconst WINDOW_DAYS = 30;\nconst doiThreshold = Number(config.doi_critical_threshold ?? 14);\n\nif (!Number.isFinite(doiThreshold) || doiThreshold <= 0) {\n  throw new Error('doi_critical_threshold harus berupa angka positif.');\n}\nif (!stockData || !stockData.stock_by_parent || Number(stockData.inventory_rows_read || 0) === 0) {\n  throw new Error('Data inventori belum tervalidasi. Google Sheets tidak dibersihkan.');\n}\n\nconst parentMap = new Map();\nfor (const [id, info] of Object.entries(stockData.stock_by_parent)) {\n  const active = Number(info.active_stock);\n  if (!Number.isFinite(active) || active < 0) {\n    throw new Error('Stok parent tidak valid untuk parent_id ' + id);\n  }\n  parentMap.set(String(id), {\n    parent_id:String(id),\n    parent_name:String(info.parent_name || 'Group-' + id),\n    active_stock:active,\n    total_sold_30d:0\n  });\n}\n\nconst countedOrders = new Map();\nlet duplicateOrdersAcrossWindows = 0;\nlet salesLinesCounted = 0;\nlet totalUnitsSold = 0;\n\nfor (const daily of dailySummaries) {\n  const orders = Array.isArray(daily.orders) ? daily.orders : [];\n  if (Number(daily.orders_fetched || 0) !== orders.length) {\n    throw new Error('Jumlah ringkasan order tidak sesuai dengan orders_fetched pada satu window.');\n  }\n\n  for (const order of orders) {\n    const orderId = String(order.salesorder_id ?? '').trim();\n    if (!orderId) throw new Error('Ringkasan order tidak memiliki salesorder_id.');\n    const qtyByParent = order.qty_by_parent;\n    if (!qtyByParent || typeof qtyByParent !== 'object' || Array.isArray(qtyByParent)) {\n      throw new Error('qty_by_parent tidak valid pada sales order ' + orderId);\n    }\n\n    const normalizedEntries = Object.entries(qtyByParent)\n      .map(([parentId, qty]) => [String(parentId), Number(qty)])\n      .sort((a,b) => a[0].localeCompare(b[0]));\n    const signature = JSON.stringify(normalizedEntries);\n\n    if (countedOrders.has(orderId)) {\n      duplicateOrdersAcrossWindows++;\n      if (countedOrders.get(orderId) !== signature) {\n        throw new Error('Isi ringkasan order berubah antar-window untuk salesorder_id ' + orderId);\n      }\n      continue;\n    }\n    countedOrders.set(orderId, signature);\n\n    for (const [parentId, qty] of normalizedEntries) {\n      if (!Number.isFinite(qty) || qty <= 0) {\n        throw new Error('Kuantitas agregat tidak valid untuk order ' + orderId + ', parent ' + parentId);\n      }\n      const parent = parentMap.get(parentId);\n      if (!parent) {\n        throw new Error('Parent produk ' + parentId + ' dari sales order ' + orderId + ' tidak ditemukan pada inventori tervalidasi. Google Sheets dipertahankan.');\n      }\n      parent.total_sold_30d += qty;\n      totalUnitsSold += qty;\n    }\n\n    const lineCount = Number(order.sales_lines_counted ?? normalizedEntries.length);\n    if (!Number.isInteger(lineCount) || lineCount < normalizedEntries.length) {\n      throw new Error('sales_lines_counted tidak valid pada sales order ' + orderId);\n    }\n    salesLinesCounted += lineCount;\n  }\n}\n\nconst output = [];\nfor (const p of parentMap.values()) {\n  const exactVelocity = p.total_sold_30d / WINDOW_DAYS;\n  const velocity = Number(exactVelocity.toFixed(2));\n  const exactDoi = exactVelocity === 0 ? 999 : p.active_stock / exactVelocity;\n  const doi = exactVelocity === 0 ? 999 : Number(exactDoi.toFixed(2));\n  const status = exactVelocity === 0 ? 'DEAD_STOCK' : exactDoi <= doiThreshold ? 'KRITIS' : 'AMAN';\n\n  output.push({json:{\n    updated_at:config.execution_timestamp + ' WIB',\n    parent_id:p.parent_id,\n    parent_name:p.parent_name,\n    total_sold_30d:p.total_sold_30d,\n    sales_velocity_per_day:velocity,\n    active_stock:p.active_stock,\n    days_of_inventory:doi,\n    status_stok:status,\n    orders_counted:countedOrders.size,\n    sales_lines_counted:salesLinesCounted,\n    inventory_rows_read:stockData.inventory_rows_read,\n    inventory_pages_read:stockData.inventory_pages_read,\n    inventory_parent_count:stockData.total_parents,\n    duplicate_orders_across_windows:duplicateOrdersAcrossWindows,\n    unmapped_sales_lines:0,\n    parent_mapping_conflicts:0\n  }});\n}\n\nif (output.length === 0) throw new Error('Tidak ada hasil kalkulasi. Google Sheets lama dipertahankan.');\noutput.sort((a,b) =>\n  a.json.days_of_inventory - b.json.days_of_inventory ||\n  b.json.sales_velocity_per_day - a.json.sales_velocity_per_day\n);\nreturn output;"
+        "jsCode": "// Agregasi Sales Velocity dan DOI dengan lookup O(1) untuk skala order besar.\nconst config = $('Code - Freeze Rolling 30-Day Window').first().json;\nconst stockData = $('Code - Prune & Aggregate Stock').first().json;\nconst batches = $input.all().map(i => i.json);\nconst WINDOW_DAYS = 30;\nconst doiThreshold = Number(config.doi_critical_threshold ?? 14);\nif (!Number.isFinite(doiThreshold) || doiThreshold <= 0) {\n  throw new Error('doi_critical_threshold harus berupa angka positif.');\n}\nif (!stockData || !stockData.stock_by_parent || Number(stockData.inventory_rows_read || 0) === 0) {\n  throw new Error('Data inventori belum tervalidasi. Google Sheets tidak dibersihkan.');\n}\n\nconst itemIdToParent = stockData.item_id_to_parent || {};\nconst skuToParent = stockData.sku_to_parent || {};\nconst parentMap = new Map();\nfor (const [id, info] of Object.entries(stockData.stock_by_parent)) {\n  const active = Number(info.active_stock);\n  if (!Number.isFinite(active) || active < 0) throw new Error('Stok parent tidak valid untuk parent_id ' + id);\n  parentMap.set(String(id), {\n    parent_id:String(id),\n    parent_name:String(info.parent_name || 'Group-' + id),\n    active_stock:active,\n    total_sold_30d:0\n  });\n}\n\nconst countedOrders = new Set();\nlet duplicateOrdersAcrossWindows = 0;\nlet salesLinesCounted = 0;\nlet totalUnitsSold = 0;\nlet unmappedSalesLines = 0;\nlet parentMappingConflicts = 0;\n\nfor (const batch of batches) {\n  const orderIds = Array.isArray(batch.order_ids) ? batch.order_ids.map(String) : [];\n  const lines = Array.isArray(batch.lines) ? batch.lines : [];\n  if (Number(batch.orders_fetched || 0) !== orderIds.length) {\n    throw new Error('Jumlah order detail tidak sesuai dengan order_ids pada satu window.');\n  }\n  const orderSet = new Set(orderIds);\n  const linesByOrder = new Map();\n  for (const li of lines) {\n    const orderId = String(li.salesorder_id);\n    if (!orderSet.has(orderId)) {\n      throw new Error('Ada baris item yang tidak terkait dengan sales order pada window.');\n    }\n    if (!linesByOrder.has(orderId)) linesByOrder.set(orderId, []);\n    linesByOrder.get(orderId).push(li);\n  }\n\n  for (const orderId of orderIds) {\n    if (countedOrders.has(orderId)) {\n      duplicateOrdersAcrossWindows++;\n      continue;\n    }\n    countedOrders.add(orderId);\n\n    for (const li of (linesByOrder.get(orderId) || [])) {\n      const qty = Number(li.qty);\n      if (!Number.isFinite(qty) || qty <= 0) throw new Error('Kuantitas sales tidak valid pada order ' + orderId);\n\n      const itemId = li.item_id === undefined || li.item_id === null ? null : String(li.item_id).trim();\n      const sku = li.item_code ? String(li.item_code).trim().toUpperCase() : null;\n      const groupId = li.item_group_id === undefined || li.item_group_id === null || String(li.item_group_id).trim() === ''\n        ? null : String(li.item_group_id).trim();\n      const mappedByItem = itemId ? itemIdToParent[itemId] : null;\n      const mappedBySku = sku ? skuToParent[sku] : null;\n\n      if (mappedByItem && mappedBySku && mappedByItem !== mappedBySku) {\n        parentMappingConflicts++;\n        throw new Error('Konflik mapping item_id dan item_code pada sales order ' + orderId + ', SKU ' + sku);\n      }\n      if (mappedByItem && groupId && mappedByItem !== groupId) {\n        parentMappingConflicts++;\n        throw new Error('item_group_id detail sales tidak cocok dengan mapping inventori untuk item_id ' + itemId + ' pada order ' + orderId);\n      }\n      if (!mappedByItem && !mappedBySku && !groupId) {\n        unmappedSalesLines++;\n        throw new Error('Baris penjualan tidak memiliki item_id, item_code, atau item_group_id pada order ' + orderId);\n      }\n\n      const parentId = mappedByItem || mappedBySku || groupId;\n      if (!parentMap.has(String(parentId))) {\n        unmappedSalesLines++;\n        throw new Error('Parent produk ' + parentId + ' dari order ' + orderId + ' tidak ditemukan dalam inventori lengkap. Tidak boleh diasumsikan stok 0; Google Sheets dipertahankan.');\n      }\n      const parent = parentMap.get(String(parentId));\n      parent.total_sold_30d += qty;\n      totalUnitsSold += qty;\n      salesLinesCounted++;\n    }\n  }\n}\n\nconst output = [];\nfor (const p of parentMap.values()) {\n  const exactVelocity = p.total_sold_30d / WINDOW_DAYS;\n  const velocity = Number(exactVelocity.toFixed(2));\n  const exactDoi = exactVelocity === 0 ? 999 : p.active_stock / exactVelocity;\n  const doi = exactVelocity === 0 ? 999 : Number(exactDoi.toFixed(2));\n  const status = exactVelocity === 0 ? 'DEAD_STOCK' : exactDoi <= doiThreshold ? 'KRITIS' : 'AMAN';\n  output.push({json:{\n    updated_at:config.execution_timestamp + ' WIB',\n    parent_id:p.parent_id,\n    parent_name:p.parent_name,\n    total_sold_30d:p.total_sold_30d,\n    sales_velocity_per_day:velocity,\n    active_stock:p.active_stock,\n    days_of_inventory:doi,\n    status_stok:status,\n    orders_counted:countedOrders.size,\n    sales_lines_counted:salesLinesCounted,\n    inventory_rows_read:stockData.inventory_rows_read,\n    inventory_pages_read:stockData.inventory_pages_read,\n    inventory_parent_count:stockData.total_parents,\n    duplicate_orders_across_windows:duplicateOrdersAcrossWindows,\n    unmapped_sales_lines:unmappedSalesLines,\n    parent_mapping_conflicts:parentMappingConflicts\n  }});\n}\n\nif (output.length === 0) throw new Error('Tidak ada hasil kalkulasi. Google Sheets lama dipertahankan.');\nif (unmappedSalesLines > 0 || parentMappingConflicts > 0) {\n  throw new Error('Validasi mapping penjualan/inventori gagal. Google Sheets lama dipertahankan.');\n}\noutput.sort((a,b) =>\n  a.json.days_of_inventory - b.json.days_of_inventory ||\n  b.json.sales_velocity_per_day - a.json.sales_velocity_per_day\n);\nreturn output;"
       },
       "id": "6a143180-ef9e-4cc6-bbc2-43401f2b3ff0",
       "name": "Code - Calculate Velocity & DOI",
@@ -453,7 +532,59 @@
     },
     {
       "parameters": {
-        "jsCode": "return [{ json: { orders_fetched: 0, sales_lines_counted: 0, orders: [] } }];"
+        "method": "GET",
+        "url": "={{ 'https://api2.jubelio.com/sales/orders/' + $json.salesorder_id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('HTTP Request - Jubelio Login').first().json.token }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000,
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "id": "c0a4f5c3-6d2a-4d7e-9e8f-9b0c1d2e3f4a",
+      "name": "HTTP Request - Fetch Sales Order Detail",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2176,
+        432
+      ],
+      "retryOnFail": true,
+      "maxTries": 4,
+      "waitBetweenTries": 4000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Detail response wajib memuat salesorder_id dan items[] agar tidak ada order yang hilang diam-diam.\nconst details = $input.all();\nconst lines = [];\nconst orderIds = [];\nconst seen = new Set();\n\nfor (const item of details) {\n  const d = item.json?.data ?? item.json;\n  const idRaw = d?.salesorder_id ?? d?.id;\n  if (idRaw === undefined || idRaw === null) {\n    throw new Error('Respons detail sales order tidak menyertakan salesorder_id. Laporan tidak ditulis.');\n  }\n  const id = String(idRaw);\n  if (seen.has(id)) throw new Error('Respons detail sales order duplikat untuk ID ' + id);\n  seen.add(id);\n  if (!Array.isArray(d.items)) {\n    throw new Error('Detail sales order ' + id + ' tidak memiliki items[]; penjualan tidak boleh dianggap nol.');\n  }\n  if (d.items.length === 0) {\n    throw new Error('Detail sales order ' + id + ' memiliki items[] kosong. Periksa respons API sebelum membuat laporan.');\n  }\n  orderIds.push(id);\n\n  for (let index=0; index<d.items.length; index++) {\n    const li = d.items[index];\n    const rawQty = li.qty_in_base !== undefined && li.qty_in_base !== null ? li.qty_in_base : li.qty;\n    const qty = Number(rawQty);\n    if (rawQty === undefined || rawQty === null || !Number.isFinite(qty) || qty < 0) {\n      throw new Error('Kuantitas item tidak valid pada sales order ' + id + ', baris ' + (index + 1));\n    }\n    if (qty === 0) continue;\n    lines.push({\n      salesorder_id:id,\n      item_group_id:li.item_group_id ?? null,\n      item_id:li.item_id ?? null,\n      item_code:li.item_code ?? null,\n      item_name:li.item_name ?? li.description ?? null,\n      qty\n    });\n  }\n}\n\nif (orderIds.length !== details.length) {\n  throw new Error('Jumlah detail sales order yang diterima tidak sama dengan jumlah permintaan.');\n}\nreturn [{json:{\n  orders_fetched:orderIds.length,\n  order_ids:orderIds,\n  lines\n}}];"
+      },
+      "id": "d1b5a6d4-7e3b-4e8f-af90-0c1d2e3f4a5b",
+      "name": "Code - Aggregate Shipped Order Details",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { orders_fetched: 0, order_ids: [], lines: [] } }];"
       },
       "id": "e2c6b7e5-8f4c-4f90-b0a1-1d2e3f4a5b6c",
       "name": "Code - Empty Order Batch",
@@ -463,80 +594,6 @@
         2176,
         624
       ]
-    },
-    {
-      "id": "9a2b3c4d-9999-4aaa-8bbb-999999999999",
-      "name": "Code - Prepare Detail Worker Input",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        2176,
-        432
-      ],
-      "parameters": {
-        "mode": "runOnceForAllItems",
-        "jsCode": "// Kirim satu payload ringkas per window ke worker terpisah.\nconst orders = $input.all().map(item => String(item.json.salesorder_id ?? '').trim()).filter(Boolean);\nif (orders.length === 0) throw new Error('Tidak ada order SHIPPED untuk worker.');\nif (new Set(orders).size !== orders.length) throw new Error('salesorder_id duplikat pada input worker dari window.');\nconst login = $('HTTP Request - Jubelio Login').first().json;\nconst stock = $('Execute Workflow - Compact Inventory Worker').first().json;\nif (!login.token || typeof login.token !== 'string') throw new Error('Token Jubelio tidak tersedia untuk worker.');\nif (!stock.stock_by_parent || !stock.item_id_to_parent) throw new Error('Mapping inventori belum tervalidasi.');\nreturn [{json:{\n token:login.token,\n orders:orders.map(salesorder_id => ({salesorder_id})),\n parent_ids:Object.keys(stock.stock_by_parent),\n item_id_to_parent:stock.item_id_to_parent\n}}];"
-      }
-    },
-    {
-      "id": "0a1b2c3d-aaaa-4bbb-8ccc-aaaaaaaaaaaa",
-      "name": "Execute Workflow - Compact Detail Worker",
-      "type": "n8n-nodes-base.executeWorkflow",
-      "typeVersion": 1.2,
-      "position": [
-        2400,
-        432
-      ],
-      "parameters": {
-        "source": "database",
-        "workflowId": {
-          "__rl": true,
-          "value": "B7sX9Q2Lm4Np6R8T",
-          "mode": "list",
-          "cachedResultName": "Jubelio Sales Detail Compact Worker"
-        },
-        "mode": "once",
-        "options": {
-          "waitForSubWorkflow": true
-        }
-      }
-    },
-    {
-      "id": "a82b3c4d-1234-4aaa-8bbb-123456789abc",
-      "name": "Code - Prepare Inventory Worker Input",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        656,
-        208
-      ],
-      "parameters": {
-        "mode": "runOnceForAllItems",
-        "jsCode": "// Pass token dan page size kepada inventory worker; data halaman mentah tetap berada di eksekusi worker.\nconst login = $('HTTP Request - Jubelio Login').first().json;\nconst cfg = $('Set Config').first().json;\nif (typeof login.token !== 'string' || !login.token.trim()) {\n  throw new Error('Token Jubelio tidak tersedia untuk inventory worker.');\n}\nreturn [{json:{\n token:login.token,\n inventory_page_size:Number(cfg.inventory_page_size ?? 200)\n}}];"
-      }
-    },
-    {
-      "id": "b93c4d5e-2345-4bbb-8ccc-23456789abcd",
-      "name": "Execute Workflow - Compact Inventory Worker",
-      "type": "n8n-nodes-base.executeWorkflow",
-      "typeVersion": 1.2,
-      "position": [
-        880,
-        208
-      ],
-      "parameters": {
-        "source": "database",
-        "workflowId": {
-          "__rl": true,
-          "value": "C8tY0R3Mn5Pq7S9V",
-          "mode": "list",
-          "cachedResultName": "Jubelio Inventory Compact Worker"
-        },
-        "mode": "once",
-        "options": {
-          "waitForSubWorkflow": true
-        }
-      }
     }
   ],
   "pinData": {},
@@ -567,7 +624,40 @@
       "main": [
         [
           {
-            "node": "Code - Prepare Inventory Worker Input",
+            "node": "HTTP Request - Fetch Active Stock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Fetch Active Stock": {
+      "main": [
+        [
+          {
+            "node": "Code - Prune & Aggregate Stock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Prune & Aggregate Stock": {
+      "main": [
+        [
+          {
+            "node": "Code - Generate 5-Day Order Windows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Generate 5-Day Order Windows": {
+      "main": [
+        [
+          {
+            "node": "Loop - Order Date Windows",
             "type": "main",
             "index": 0
           }
@@ -724,7 +814,7 @@
       "main": [
         [
           {
-            "node": "Code - Prepare Detail Worker Input",
+            "node": "HTTP Request - Fetch Sales Order Detail",
             "type": "main",
             "index": 0
           }
@@ -732,6 +822,28 @@
         [
           {
             "node": "Code - Empty Order Batch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Fetch Sales Order Detail": {
+      "main": [
+        [
+          {
+            "node": "Code - Aggregate Shipped Order Details",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Aggregate Shipped Order Details": {
+      "main": [
+        [
+          {
+            "node": "Wait - Order Rate Limit",
             "type": "main",
             "index": 0
           }
@@ -748,70 +860,12 @@
           }
         ]
       ]
-    },
-    "Code - Generate Daily Order Windows": {
-      "main": [
-        [
-          {
-            "node": "Loop - Order Date Windows",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Code - Prepare Detail Worker Input": {
-      "main": [
-        [
-          {
-            "node": "Execute Workflow - Compact Detail Worker",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Execute Workflow - Compact Detail Worker": {
-      "main": [
-        [
-          {
-            "node": "Wait - Order Rate Limit",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Code - Prepare Inventory Worker Input": {
-      "main": [
-        [
-          {
-            "node": "Execute Workflow - Compact Inventory Worker",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Execute Workflow - Compact Inventory Worker": {
-      "main": [
-        [
-          {
-            "node": "Code - Generate Daily Order Windows",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
     }
   },
   "active": false,
   "settings": {
     "executionOrder": "v1",
-    "binaryMode": "separate",
-    "saveDataSuccessExecution": "none",
-    "saveDataErrorExecution": "all",
-    "saveManualExecutions": false
+    "binaryMode": "separate"
   },
   "versionId": "15c9da30-3a1b-44e8-bb91-98233d8adbf6",
   "meta": {

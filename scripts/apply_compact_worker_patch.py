@@ -292,6 +292,17 @@ calculator = node("Code - Calculate Velocity & DOI")
 calculator["parameters"] = {"mode":"runOnceForAllItems","jsCode":calculate_code}
 calculator["position"] = [1600,144]
 
+telegram_formatter = node("Code - Format Telegram Alert")
+telegram_code = telegram_formatter.get("parameters", {}).get("jsCode", "")
+old_label = "<b>Top ${top20.length} Paling Cepat Habis:</b>"
+new_label = "<b>Top ${top20.length} Prioritas Restock (DOI terendah):</b>"
+if old_label not in telegram_code:
+    fail("Label lama daftar prioritas Telegram tidak ditemukan; format tidak diubah.")
+telegram_formatter["parameters"]["jsCode"] = telegram_code.replace(
+    old_label,
+    new_label + "\\n<i>Diurutkan dari DOI terendah, bukan velocity tertinggi.</i>"
+)
+
 workflow["nodes"].extend([
     {
         "id":"9a0b1c2d-1234-4abc-8def-123456789abc",

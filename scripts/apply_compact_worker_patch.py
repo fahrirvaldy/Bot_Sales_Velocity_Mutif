@@ -5,6 +5,7 @@ The source export is read locally. The existing Jubelio Login node is snapshotte
 and asserted byte-for-byte equivalent in the generated workflow JSON.
 """
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -45,7 +46,16 @@ required = [
 for name in required:
     node(name)
 
-auth_before = json.dumps(node("HTTP Request - Jubelio Login"), sort_keys=True, separators=(",", ":"))
+auth_node = node("HTTP Request - Jubelio Login")
+auth_body = str(auth_node.get("parameters", {}).get("jsonBody", ""))
+if re.search(r'"password"\s*:\s*"(?!\{\{)[^"]+"', auth_body, flags=re.IGNORECASE):
+    fail(
+        "Login Jubelio masih berisi password literal di JSON workflow. "
+        "Pindahkan rahasia ke mekanisme secret/credential n8n Cloud terlebih dahulu; "
+        "patcher menghentikan proses agar rahasia tidak diteruskan ke file output."
+    )
+
+auth_before = json.dumps(auth_node, sort_keys=True, separators=(",", ":"))
 
 prepare_inventory_code = r"""
 const login = $('HTTP Request - Jubelio Login').first().json;

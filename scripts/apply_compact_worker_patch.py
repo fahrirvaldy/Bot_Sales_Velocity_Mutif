@@ -300,7 +300,7 @@ if old_label not in telegram_code:
     fail("Label lama daftar prioritas Telegram tidak ditemukan; format tidak diubah.")
 telegram_formatter["parameters"]["jsCode"] = telegram_code.replace(
     old_label,
-    new_label + "\\n<i>Diurutkan dari DOI terendah, bukan velocity tertinggi.</i>"
+    new_label + "\n<i>Diurutkan dari DOI terendah, bukan velocity tertinggi.</i>"
 )
 
 workflow["nodes"].extend([

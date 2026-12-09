@@ -11,7 +11,21 @@
         0,
         240
       ],
-      "parameters": {}
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "token",
+              "type": "string"
+            },
+            {
+              "name": "inventory_page_size",
+              "type": "number"
+            }
+          ]
+        }
+      }
     },
     {
       "id": "b22c33d4-2222-4bbb-8ccc-222222222222",

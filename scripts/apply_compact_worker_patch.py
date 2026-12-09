@@ -414,7 +414,21 @@ calculator = node("Code - Calculate Velocity & DOI")
 calculator["parameters"] = {"mode":"runOnceForAllItems","jsCode":calculate_code}
 calculator["position"] = [1600,144]
 
+formatter = node("Code - Format Telegram Alert")
+formatter["parameters"] = {"mode":"runOnceForAllItems","jsCode":telegram_format_code}
+formatter["position"] = [2240,144]
+
+summary_builder = {
+    "id":"2c3d4e5f-1111-4222-8333-444444444444",
+    "name":"Code - Build Execution Summary",
+    "type":"n8n-nodes-base.code",
+    "typeVersion":2,
+    "position":[1760,144],
+    "parameters":{"mode":"runOnceForAllItems","jsCode":execution_summary_code},
+}
+
 workflow["nodes"].extend([
+    summary_builder,
     {
         "id":"9a0b1c2d-1234-4abc-8def-123456789abc",
         "name":"Code - Prepare Inventory Worker Input",
@@ -457,6 +471,27 @@ workflow["nodes"].extend([
     },
 ])
 
+clear_summary_node = copy.deepcopy(node("Google Sheets - Clear Old Report"))
+clear_summary_node["id"] = "3d4e5f60-2222-4333-8444-555555555555"
+clear_summary_node["name"] = "Google Sheets - Clear Old Execution Summary"
+clear_summary_node["position"] = [1980,144]
+clear_summary_node["parameters"]["sheetName"] = {
+    "__rl":True,
+    "value":"={{ $('Set Config').first().json.google_sheet_summary_name }}",
+    "mode":"name",
+}
+
+append_summary_node = copy.deepcopy(node("Google Sheets - Append Batch"))
+append_summary_node["id"] = "4e5f6071-3333-4444-8555-666666666666"
+append_summary_node["name"] = "Google Sheets - Append Execution Summary"
+append_summary_node["position"] = [2100,144]
+append_summary_node["parameters"]["sheetName"] = {
+    "__rl":True,
+    "value":"={{ $('Set Config').first().json.google_sheet_summary_name }}",
+    "mode":"name",
+}
+workflow["nodes"].extend([clear_summary_node, append_summary_node])
+
 workflow["connections"] = {
     "Schedule Trigger":{"main":[[{"node":"Set Config","type":"main","index":0}]]},
     "Set Config":{"main":[[{"node":"Code - Freeze Rolling 30-Day Window","type":"main","index":0}]]},
@@ -470,11 +505,14 @@ workflow["connections"] = {
     "Google Sheets - Clear Old Report":{"main":[[{"node":"Code - Pass Rows to Sheet Batch","type":"main","index":0}]]},
     "Code - Pass Rows to Sheet Batch":{"main":[[{"node":"Loop - Sheet Batch (500 Rows)","type":"main","index":0}]]},
     "Loop - Sheet Batch (500 Rows)":{"main":[
-        [{"node":"Code - Format Telegram Alert","type":"main","index":0}],
+        [{"node":"Code - Build Execution Summary","type":"main","index":0}],
         [{"node":"Google Sheets - Append Batch","type":"main","index":0}],
     ]},
     "Google Sheets - Append Batch":{"main":[[{"node":"Wait - Sheet Rate Limit","type":"main","index":0}]]},
     "Wait - Sheet Rate Limit":{"main":[[{"node":"Loop - Sheet Batch (500 Rows)","type":"main","index":0}]]},
+    "Code - Build Execution Summary":{"main":[[{"node":"Google Sheets - Clear Old Execution Summary","type":"main","index":0}]]},
+    "Google Sheets - Clear Old Execution Summary":{"main":[[{"node":"Google Sheets - Append Execution Summary","type":"main","index":0}]]},
+    "Google Sheets - Append Execution Summary":{"main":[[{"node":"Code - Format Telegram Alert","type":"main","index":0}]]},
     "Code - Format Telegram Alert":{"main":[[{"node":"Telegram - Send Critical Stock Alert","type":"main","index":0}]]},
 }
 

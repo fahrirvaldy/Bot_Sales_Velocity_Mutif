@@ -6,7 +6,7 @@ Branch: `prod/verification-and-report-cleanup`
 
 - `Jubelio Inventory Compact Worker (Child).json`: fetches all inventory pages, validates pagination and duplicate item IDs, aggregates available stock across all warehouses, and returns stock totals by parent product.
 - `Jubelio Sales Detail Compact Worker (Child).json`: processes one daily sales window, validates order pagination against `totalCount`, filters `internal_status = SHIPPED`, fetches detail records, and returns quantity totals by parent and order.
-- `scripts/apply_compact_worker_patch.py`: locally patches a parent workflow export. It verifies that the existing Jubelio login node is not changed.
+- `scripts/apply_compact_worker_patch.py`: locally patches a parent workflow export. It verifies that the existing Jubelio login node is not changed and blocks a login body containing a literal password. The tracked Parent JSON in this branch is a redacted template; configure authentication securely in n8n before exporting the local Parent.
 
 ## Import and connect
 
@@ -76,7 +76,7 @@ Telegram now labels the alert list `Top DOI Terendah — Prioritas Restock`, whi
 ## Important production limitations
 
 - The current Google Sheets sequence clears the report tab and then appends batches. If a later append fails, the tab can contain a partial refresh. A staging/rollback or atomic publishing design is still required before unattended production use.
-- The login node in an existing tracked workflow export contains inline authentication material. Rotate that credential and move authentication to an approved n8n secret/credential mechanism before production. Do not commit or share workflow exports that contain secrets. The patcher deliberately preserves the source login node and does not remediate its secret storage.
+- The login node in an existing tracked workflow export contains inline authentication material. Rotate that credential and move authentication to an approved n8n secret/credential mechanism before production. Do not commit or share workflow exports that contain secrets. The patcher deliberately preserves the source login node; it blocks inline password values but does not migrate credentials automatically. The tracked Parent JSON in this branch has placeholder login values and must not be run until its login node is configured using an approved n8n secret/credential mechanism.
 - The successful-execution payloads are not persisted to keep n8n execution storage manageable. Preserve a separate sanitized report CSV and independent source extracts during validation.
 
 See `PRODUCTION_VERIFICATION_CHECKLIST.md` for the release gates and source reconciliation procedure. The source checker requires the sales-order JSON wrapper to include the exact request timestamps: `{request:{transaction_date_from,transaction_date_to},pages:[...]}`.

@@ -2,11 +2,13 @@
 
 Branch: `hardening/production-readiness-2026-12-09`
 
+Run static package checks locally with `python scripts/validate_compact_workers.py` before importing the generated workflow. The check parses workflow JSON, checks node connections and embedded JavaScript syntax, runs the parent patcher against the committed baseline, and verifies login-node preservation. It does not contact live services.
+
 ## Components
 
 - `Jubelio Sales Velocity & DOI Monitor (Production v2 - Parent Product).json`: stable parent source export. The patcher generates a separate compact parent file locally; this committed source file is not overwritten.
 - `Jubelio Inventory Compact Worker (Child).json`: fetches all inventory pages, validates pagination, aggregates stock from all warehouses, and returns both stock-by-parent and item/SKU-to-parent lookup maps.
-- `Jubelio Sales Detail Compact Worker (Child).json`: handles one date window, validates sales pagination against `totalCount`, filters `internal_status = SHIPPED`, fetches details, and returns compact line keys (`item_id`, `item_code`, `item_group_id`, `qty`) per order. The parent uses the inventory lookup maps to validate mapping before calculating velocity.
+- `Jubelio Sales Detail Compact Worker (Child).json`: handles one date window, validates sales pagination against `totalCount`, filters `internal_status = SHIPPED`, fetches details, and returns compact line keys (`item_id`, `item_code`, `item_group_id`, `qty`) per order. The parent uses both lookup maps to compare `item_id`, `item_code`, and `item_group_id` before calculating velocity; conflicting or unmapped sales lines stop the run before Google Sheets is cleared.
 - `scripts/apply_compact_worker_patch.py`: patches a local parent export. It asserts that the existing Jubelio login node is unchanged.
 
 ## Worker trigger inputs

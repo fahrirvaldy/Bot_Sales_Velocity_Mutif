@@ -58,7 +58,7 @@ This is a conservative starting point based on the 429 response previously obser
 
 The patched parent outputs:
 - One first row with `record_type = EXECUTION_SUMMARY`. Run-level counts and pagination diagnostics appear once on this row, including parent mapping validation and how many parent names matched a master inventory item versus used a member-SKU fallback.
-- One row per parent product with `record_type = PRODUCT`. Product-level sales, stock, velocity, DOI, status, and `parent_name_source` appear on these rows. The name source is either `PARENT_ITEM_MATCH` or `MEMBER_FALLBACK`.
+- One row per parent product with `record_type = PRODUCT`. Product-level sales, stock, velocity, DOI, status, and `parent_name_source` appear on these rows. The name source is either `PARENT_ITEM_MATCH` or `MEMBER_FALLBACK`. The execution summary also carries the exact frozen `period_start_iso` and `period_end_iso` timestamps.
 
 Telegram now labels the alert list `Top DOI Terendah — Prioritas Restock`, which matches the current sort order (lowest DOI first). It does not claim that the list is ranked by sales velocity.
 
@@ -79,4 +79,4 @@ Telegram now labels the alert list `Top DOI Terendah — Prioritas Restock`, whi
 - The login node in an existing tracked workflow export contains inline authentication material. Rotate that credential and move authentication to an approved n8n secret/credential mechanism before production. Do not commit or share workflow exports that contain secrets. The patcher deliberately preserves the source login node and does not remediate its secret storage.
 - The successful-execution payloads are not persisted to keep n8n execution storage manageable. Preserve a separate sanitized report CSV and independent source extracts during validation.
 
-See `PRODUCTION_VERIFICATION_CHECKLIST.md` for the release gates and source reconciliation procedure.
+See `PRODUCTION_VERIFICATION_CHECKLIST.md` for the release gates and source reconciliation procedure. The source checker requires the sales-order JSON wrapper to include the exact request timestamps: `{request:{transaction_date_from,transaction_date_to},pages:[...]}`.

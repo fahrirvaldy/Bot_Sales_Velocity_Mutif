@@ -284,13 +284,20 @@
       "main": [
         [
           {
-            "node": "Code - Aggregate Parent Quantities",
+            "node": "Code - Compact Order Lines",
             "type": "main",
             "index": 0
           }
         ]
       ]
-    }
+    },
+    "Code - Compact Order Lines": [
+      {
+        "node": "Code - Compact Order Lines",
+        "type": "main",
+        "index": 0
+      }
+    ]
   },
   "active": false,
   "settings": {

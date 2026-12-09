@@ -58,7 +58,7 @@ This is a conservative starting point based on the 429 response previously obser
 
 The patched parent outputs:
 - One first row with `record_type = EXECUTION_SUMMARY`. Run-level counts and pagination diagnostics appear once on this row, including parent mapping validation and how many parent names matched a master inventory item versus used a member-SKU fallback.
-- One row per parent product with `record_type = PRODUCT`. Product-level sales, stock, velocity, DOI, and status appear on these rows.
+- One row per parent product with `record_type = PRODUCT`. Product-level sales, stock, velocity, DOI, status, and `parent_name_source` appear on these rows. The name source is either `PARENT_ITEM_MATCH` or `MEMBER_FALLBACK`.
 
 Telegram now labels the alert list `Top DOI Terendah — Prioritas Restock`, which matches the current sort order (lowest DOI first). It does not claim that the list is ranked by sales velocity.
 

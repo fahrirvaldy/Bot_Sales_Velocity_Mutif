@@ -32,7 +32,6 @@ required = [
     "Set Config",
     "HTTP Request - Jubelio Login",
     "Code - Freeze Rolling 30-Day Window",
-    "Code - Generate 5-Day Order Windows",
     "Code - Calculate Velocity & DOI",
     "Google Sheets - Clear Old Report",
     "Code - Pass Rows to Sheet Batch",
@@ -44,6 +43,14 @@ required = [
 ]
 for name in required:
     node(name)
+
+available_names = {item.get("name") for item in workflow.get("nodes", [])}
+if "Code - Generate 5-Day Order Windows" in available_names:
+    generator_source_name = "Code - Generate 5-Day Order Windows"
+elif "Code - Generate Daily Order Windows" in available_names:
+    generator_source_name = "Code - Generate Daily Order Windows"
+else:
+    fail("Node generator order window tidak ditemukan (5-Day atau Daily).")
 
 auth_before = json.dumps(node("HTTP Request - Jubelio Login"), sort_keys=True, separators=(",", ":"))
 
@@ -392,10 +399,13 @@ remove_names = {
     "HTTP Request - Fetch Sales Order Detail",
     "Code - Aggregate Shipped Order Details",
     "Code - Empty Order Batch",
+    "Code - Prepare Inventory Worker Input",
+    "Execute Workflow - Compact Inventory Worker",
+    "Execute Workflow - Daily Sales Worker",
 }
 workflow["nodes"] = [n for n in workflow["nodes"] if n["name"] not in remove_names]
 
-generator = node("Code - Generate 5-Day Order Windows")
+generator = node(generator_source_name)
 generator["name"] = "Code - Generate Daily Order Windows"
 generator["parameters"] = {"mode":"runOnceForAllItems","jsCode":daily_generator_code}
 generator["position"] = [1104,208]

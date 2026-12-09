@@ -10,7 +10,7 @@ from pathlib import Path
 from collections import Counter
 
 REQUIRED = {
-    "record_type", "parent_id", "parent_name", "total_sold_30d",
+    "record_type", "parent_id", "parent_name", "parent_name_source", "total_sold_30d",
     "sales_velocity_per_day", "active_stock", "days_of_inventory", "status_stok",
     "orders_counted", "sales_lines_counted", "inventory_rows_read", "inventory_pages_read",
     "inventory_parent_count", "duplicate_orders_across_windows", "unmapped_sales_lines",
@@ -21,7 +21,7 @@ REQUIRED = {
     "doi_critical_threshold", "workflow_validation_status", "source_reconciliation_status",
 }
 GLOBAL_FIELDS = REQUIRED - {"record_type", "parent_id", "parent_name", "total_sold_30d",
-    "sales_velocity_per_day", "active_stock", "days_of_inventory", "status_stok"}
+    "sales_velocity_per_day", "active_stock", "days_of_inventory", "status_stok", "parent_name_source"}
 
 def num(value, field, row_no):
     text = str(value or "").strip().replace("\u00a0", "").replace(" ", "")
@@ -60,6 +60,8 @@ def validate(path: Path):
     for row_no, row in enumerate(products, start=2):
         pid, name = (row.get("parent_id") or "").strip(), (row.get("parent_name") or "").strip()
         if not pid or not name: raise ValueError(f"Baris {row_no}: parent_id/parent_name kosong")
+        name_source = (row.get("parent_name_source") or "").strip()
+        if name_source not in {"PARENT_ITEM_MATCH", "MEMBER_FALLBACK"}: raise ValueError(f"Baris {row_no}: parent_name_source tidak valid")
         ids.append(pid)
         sold = num(row.get("total_sold_30d"), "total_sold_30d", row_no)
         velocity = num(row.get("sales_velocity_per_day"), "sales_velocity_per_day", row_no)
@@ -81,7 +83,10 @@ def validate(path: Path):
         for field in GLOBAL_FIELDS:
             if (row.get(field) or "").strip(): raise ValueError(f"Baris produk {row_no}: metrik global {field} harus kosong")
     if len(ids) != len(set(ids)): raise ValueError("Ada parent_id produk duplikat")
+    name_source_counts = Counter((r.get("parent_name_source") or "").strip() for r in products)
     expected = {
+        "parent_names_from_master": name_source_counts["PARENT_ITEM_MATCH"],
+        "parent_names_fallback": name_source_counts["MEMBER_FALLBACK"],
         "total_products": len(products), "critical_products": counts["KRITIS"],
         "safe_products": counts["AMAN"], "dead_stock_products": counts["DEAD_STOCK"],
         "inventory_parent_count": len(products),

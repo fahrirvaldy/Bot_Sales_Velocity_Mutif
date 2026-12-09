@@ -47,7 +47,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        960,
+        720,
         240
       ],
       "parameters": {
@@ -67,7 +67,13 @@
           ]
         },
         "options": {
-          "timeout": 60000
+          "timeout": 60000,
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 1000
+            }
+          }
         }
       }
     },
@@ -77,53 +83,12 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        1200,
-        240
-      ],
-      "parameters": {
-        "mode": "runOnceForAllItems",
-        "jsCode": "// Ringkas detail salesorder menjadi qty per parent dalam satu eksekusi harian.\nconst details = $input.all();\nconst worker = $('Code - Validate Worker Input').first().json;\nconst parentIds = new Set(worker.parent_ids || []);\nconst itemIdToParent = worker.item_id_to_parent || {};\nconst requestedIds = new Set($input.all().map(i => String(i.json.salesorder_id)));\nconst orders = [];\nconst seen = new Set();\nlet totalSalesLines = 0;\n\nfor (const item of details) {\n  const d = item.json?.data ?? item.json;\n  const idRaw = d?.salesorder_id ?? d?.id;\n  if (idRaw === undefined || idRaw === null) {\n    throw new Error('Respons detail sales order tidak menyertakan salesorder_id.');\n  }\n  const id = String(idRaw);\n  if (seen.has(id)) throw new Error('Respons detail sales order duplikat untuk ID ' + id);\n  if (!requestedIds.has(id)) throw new Error('Detail order ' + id + ' tidak ada dalam daftar order SHIPPED worker.');\n  seen.add(id);\n\n  if (!Array.isArray(d.items)) {\n    throw new Error('Detail sales order ' + id + ' tidak memiliki items[]; penjualan tidak boleh dianggap nol.');\n  }\n  if (d.items.length === 0) {\n    throw new Error('Detail sales order ' + id + ' memiliki items[] kosong.');\n  }\n\n  const qtyByParent = {};\n  let salesLinesInOrder = 0;\n\n  for (let index = 0; index < d.items.length; index++) {\n    const li = d.items[index];\n    const rawQty = li.qty_in_base !== undefined && li.qty_in_base !== null ? li.qty_in_base : li.qty;\n    const qty = Number(rawQty);\n    if (rawQty === undefined || rawQty === null || !Number.isFinite(qty) || qty < 0) {\n      throw new Error('Kuantitas item tidak valid pada sales order ' + id + ', baris ' + (index + 1));\n    }\n    if (qty === 0) continue;\n\n    const itemId = li.item_id === undefined || li.item_id === null ? null : String(li.item_id).trim();\n    const groupId = li.item_group_id === undefined || li.item_group_id === null || String(li.item_group_id).trim() === ''\n      ? null : String(li.item_group_id).trim();\n    const mappedParent = itemId ? itemIdToParent[itemId] : null;\n\n    if (groupId && mappedParent && groupId !== mappedParent) {\n      throw new Error('Konflik item_group_id dan mapping item_id pada sales order ' + id + ', item ' + itemId);\n    }\n    const parentId = groupId || mappedParent;\n    if (!parentId) {\n      throw new Error('Item pada sales order ' + id + ' tidak memiliki item_group_id dan mapping item_id inventori.');\n    }\n    if (!parentIds.has(String(parentId))) {\n      throw new Error('Parent produk ' + parentId + ' dari sales order ' + id + ' tidak ditemukan dalam inventori tervalidasi.');\n    }\n\n    const key = String(parentId);\n    qtyByParent[key] = (qtyByParent[key] || 0) + qty;\n    salesLinesInOrder++;\n    totalSalesLines++;\n  }\n\n  if (salesLinesInOrder === 0) {\n    throw new Error('Sales order SHIPPED ' + id + ' tidak memiliki kuantitas item positif.');\n  }\n  orders.push({\n    salesorder_id:id,\n    qty_by_parent:qtyByParent,\n    sales_lines_counted:salesLinesInOrder\n  });\n}\n\nreturn [{json:{orders_fetched:orders.length,sales_lines_counted:totalSalesLines,orders}}];"
-      }
-    },
-    {
-      "id": "6f708192-6666-4fff-8000-666666666666",
-      "name": "Loop - Detail Batch (5)",
-      "type": "n8n-nodes-base.splitInBatches",
-      "typeVersion": 3,
-      "position": [
-        720,
-        240
-      ],
-      "parameters": {
-        "batchSize": 5,
-        "options": {}
-      }
-    },
-    {
-      "id": "708192a3-7777-4000-8111-777777777777",
-      "name": "Wait - Detail Rate Limit",
-      "type": "n8n-nodes-base.wait",
-      "typeVersion": 1.1,
-      "position": [
-        1440,
-        240
-      ],
-      "parameters": {
-        "amount": 1
-      }
-    },
-    {
-      "id": "8192a3b4-8888-4111-8222-888888888888",
-      "name": "Code - Finalize Worker Summary",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
         960,
-        480
+        240
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// Gabungkan ringkasan kecil dari setiap batch; tidak ada respons detail mentah di tahap ini.\nconst batches = $input.all().map(i => i.json);\nconst requested = $('Code - Validate Worker Input').first().json.orders;\nconst requestedIds = new Set(requested.map(o => String(o.salesorder_id)));\nconst orders = [];\nconst seen = new Set();\nlet salesLinesCounted = 0;\n\nfor (const batch of batches) {\n  const rows = Array.isArray(batch.orders) ? batch.orders : [];\n  if (Number(batch.orders_fetched || 0) !== rows.length) {\n    throw new Error('Jumlah ringkasan order per batch tidak sesuai dengan orders_fetched.');\n  }\n  for (const row of rows) {\n    const id = String(row.salesorder_id ?? '').trim();\n    if (!id || !requestedIds.has(id)) throw new Error('Ringkasan order tidak cocok dengan input worker: ' + id);\n    if (seen.has(id)) throw new Error('Salesorder_id duplikat antar-batch worker: ' + id);\n    if (!row.qty_by_parent || typeof row.qty_by_parent !== 'object' || Array.isArray(row.qty_by_parent)) {\n      throw new Error('qty_by_parent tidak valid untuk salesorder_id ' + id);\n    }\n    seen.add(id);\n    orders.push(row);\n    const lineCount = Number(row.sales_lines_counted);\n    if (!Number.isInteger(lineCount) || lineCount < 1) throw new Error('sales_lines_counted tidak valid untuk ' + id);\n    salesLinesCounted += lineCount;\n  }\n}\n\nif (seen.size !== requestedIds.size) {\n  const missing = [...requestedIds].filter(id => !seen.has(id)).slice(0,10);\n  throw new Error('Detail worker belum lengkap: diterima ' + seen.size + ' dari ' + requestedIds.size +\n    '. Contoh order tidak ditemukan: ' + missing.join(', '));\n}\nreturn [{json:{orders_fetched:orders.length,sales_lines_counted:salesLinesCounted,orders}}];"
+        "jsCode": "// Ringkas detail salesorder menjadi qty per parent dalam satu eksekusi harian.\nconst details = $input.all();\nconst worker = $('Code - Validate Worker Input').first().json;\nconst parentIds = new Set(worker.parent_ids || []);\nconst itemIdToParent = worker.item_id_to_parent || {};\nconst requestedIds = new Set(worker.orders.map(o => String(o.salesorder_id)));\nconst orders = [];\nconst seen = new Set();\nlet totalSalesLines = 0;\n\nfor (const item of details) {\n  const d = item.json?.data ?? item.json;\n  const idRaw = d?.salesorder_id ?? d?.id;\n  if (idRaw === undefined || idRaw === null) {\n    throw new Error('Respons detail sales order tidak menyertakan salesorder_id.');\n  }\n  const id = String(idRaw);\n  if (seen.has(id)) throw new Error('Respons detail sales order duplikat untuk ID ' + id);\n  if (!requestedIds.has(id)) throw new Error('Detail order ' + id + ' tidak ada dalam daftar order SHIPPED worker.');\n  seen.add(id);\n\n  if (!Array.isArray(d.items)) {\n    throw new Error('Detail sales order ' + id + ' tidak memiliki items[]; penjualan tidak boleh dianggap nol.');\n  }\n  if (d.items.length === 0) {\n    throw new Error('Detail sales order ' + id + ' memiliki items[] kosong.');\n  }\n\n  const qtyByParent = {};\n  let salesLinesInOrder = 0;\n\n  for (let index = 0; index < d.items.length; index++) {\n    const li = d.items[index];\n    const rawQty = li.qty_in_base !== undefined && li.qty_in_base !== null ? li.qty_in_base : li.qty;\n    const qty = Number(rawQty);\n    if (rawQty === undefined || rawQty === null || !Number.isFinite(qty) || qty < 0) {\n      throw new Error('Kuantitas item tidak valid pada sales order ' + id + ', baris ' + (index + 1));\n    }\n    if (qty === 0) continue;\n\n    const itemId = li.item_id === undefined || li.item_id === null ? null : String(li.item_id).trim();\n    const groupId = li.item_group_id === undefined || li.item_group_id === null || String(li.item_group_id).trim() === ''\n      ? null : String(li.item_group_id).trim();\n    const mappedParent = itemId ? itemIdToParent[itemId] : null;\n\n    if (groupId && mappedParent && groupId !== mappedParent) {\n      throw new Error('Konflik item_group_id dan mapping item_id pada sales order ' + id + ', item ' + itemId);\n    }\n    const parentId = groupId || mappedParent;\n    if (!parentId) {\n      throw new Error('Item pada sales order ' + id + ' tidak memiliki item_group_id dan mapping item_id inventori.');\n    }\n    if (!parentIds.has(String(parentId))) {\n      throw new Error('Parent produk ' + parentId + ' dari sales order ' + id + ' tidak ditemukan dalam inventori tervalidasi.');\n    }\n\n    const key = String(parentId);\n    qtyByParent[key] = (qtyByParent[key] || 0) + qty;\n    salesLinesInOrder++;\n    totalSalesLines++;\n  }\n\n  if (salesLinesInOrder === 0) {\n    throw new Error('Sales order SHIPPED ' + id + ' tidak memiliki kuantitas item positif.');\n  }\n  orders.push({\n    salesorder_id:id,\n    qty_by_parent:qtyByParent,\n    sales_lines_counted:salesLinesInOrder\n  });\n}\n\nreturn [{json:{orders_fetched:orders.length,sales_lines_counted:totalSalesLines,orders}}];"
       }
     }
   ],
@@ -154,24 +119,6 @@
       "main": [
         [
           {
-            "node": "Loop - Detail Batch (5)",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Loop - Detail Batch (5)": {
-      "main": [
-        [
-          {
-            "node": "Code - Finalize Worker Summary",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
             "node": "HTTP Request - Fetch Order Details",
             "type": "main",
             "index": 0
@@ -184,28 +131,6 @@
         [
           {
             "node": "Code - Aggregate Parent Quantities",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Code - Aggregate Parent Quantities": {
-      "main": [
-        [
-          {
-            "node": "Wait - Detail Rate Limit",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Wait - Detail Rate Limit": {
-      "main": [
-        [
-          {
-            "node": "Loop - Detail Batch (5)",
             "type": "main",
             "index": 0
           }

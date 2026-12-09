@@ -233,6 +233,7 @@ for (const p of parentMap.values()) {
   const doi = exactVelocity === 0 ? 999 : Number(exactDoi.toFixed(2));
   const status = exactVelocity === 0 ? 'DEAD_STOCK' : exactDoi <= doiThreshold ? 'KRITIS' : 'AMAN';
   output.push({json:{
+    record_type:'PRODUCT',
     updated_at:config.execution_timestamp + ' WIB',
     parent_id:p.parent_id,
     parent_name:p.parent_name,
@@ -241,14 +242,31 @@ for (const p of parentMap.values()) {
     active_stock:p.active_stock,
     days_of_inventory:doi,
     status_stok:status,
-    orders_counted:countedOrders.size,
-    sales_lines_counted:salesLinesCounted,
-    inventory_rows_read:stockData.inventory_rows_read,
-    inventory_pages_read:stockData.inventory_pages_read,
-    inventory_parent_count:stockData.total_parents,
-    duplicate_orders_across_windows:duplicateOrdersAcrossWindows,
-    unmapped_sales_lines:0,
-    parent_mapping_conflicts:0
+    orders_counted:'',
+    sales_lines_counted:'',
+    inventory_rows_read:'',
+    inventory_pages_read:'',
+    inventory_parent_count:'',
+    duplicate_orders_across_windows:'',
+    unmapped_sales_lines:'',
+    parent_mapping_conflicts:'',
+    inventory_requests_read:'',
+    inventory_last_page_rows:'',
+    inventory_page_size:'',
+    duplicate_inventory_rows:'',
+    negative_available_rows:'',
+    sales_windows_expected:'',
+    sales_windows_received:'',
+    total_products:'',
+    critical_products:'',
+    safe_products:'',
+    dead_stock_products:'',
+    total_units_sold:'',
+    period_start:'',
+    period_end:'',
+    doi_critical_threshold:'',
+    workflow_validation_status:'',
+    source_reconciliation_status:''
   }});
 }
 if (output.length === 0) throw new Error('Tidak ada hasil kalkulasi. Google Sheets lama dipertahankan.');
@@ -256,8 +274,112 @@ output.sort((a,b) =>
   a.json.days_of_inventory - b.json.days_of_inventory ||
   b.json.sales_velocity_per_day - a.json.sales_velocity_per_day
 );
+
+const totalProducts = output.length;
+const criticalProducts = output.filter(item => item.json.status_stok === 'KRITIS').length;
+const safeProducts = output.filter(item => item.json.status_stok === 'AMAN').length;
+const deadStockProducts = output.filter(item => item.json.status_stok === 'DEAD_STOCK').length;
+const totalUnitsSold = [...parentMap.values()].reduce((sum, p) => sum + p.total_sold_30d, 0);
+if (criticalProducts + safeProducts + deadStockProducts !== totalProducts) {
+  throw new Error('Jumlah kategori status tidak sama dengan total produk induk.');
+}
+
+const summaryRow = {
+  record_type:'EXECUTION_SUMMARY',
+  updated_at:config.execution_timestamp + ' WIB',
+  parent_id:'',
+  parent_name:'RINGKASAN EKSEKUSI',
+  total_sold_30d:'',
+  sales_velocity_per_day:'',
+  active_stock:'',
+  days_of_inventory:'',
+  status_stok:'',
+  orders_counted:countedOrders.size,
+  sales_lines_counted:salesLinesCounted,
+  inventory_rows_read:stockData.inventory_rows_read,
+  inventory_pages_read:stockData.inventory_pages_read,
+  inventory_parent_count:stockData.total_parents,
+  duplicate_orders_across_windows:duplicateOrdersAcrossWindows,
+  unmapped_sales_lines:0,
+  parent_mapping_conflicts:0,
+  inventory_requests_read:stockData.inventory_requests_read ?? stockData.inventory_pages_read,
+  inventory_last_page_rows:stockData.inventory_last_page_rows ?? '',
+  inventory_page_size:stockData.inventory_page_size ?? '',
+  duplicate_inventory_rows:stockData.duplicate_inventory_rows ?? 0,
+  negative_available_rows:stockData.negative_available_rows ?? 0,
+  sales_windows_expected:expectedWindows,
+  sales_windows_received:dailySummaries.length,
+  total_products:totalProducts,
+  critical_products:criticalProducts,
+  safe_products:safeProducts,
+  dead_stock_products:deadStockProducts,
+  total_units_sold:totalUnitsSold,
+  period_start:config.start_date,
+  period_end:config.end_date,
+  doi_critical_threshold:doiThreshold,
+  workflow_validation_status:'PASS_INTERNAL_CHECKS',
+  source_reconciliation_status:'PENDING_EXTERNAL_RECONCILIATION'
+};
+output.unshift({json:summaryRow});
 return output;
 """.strip()
+
+
+telegram_code = r"""
+const records = $input.all().map(i => i.json);
+const summary = records.find(item => item.record_type === 'EXECUTION_SUMMARY');
+const allProducts = records.filter(item => item.record_type === 'PRODUCT');
+if (!summary) throw new Error('Baris EXECUTION_SUMMARY tidak ditemukan; Telegram tidak dikirim.');
+if (Number(summary.total_products) !== allProducts.length) {
+  throw new Error('Jumlah produk pada ringkasan tidak sesuai dengan baris produk; Telegram tidak dikirim.');
+}
+
+const config = $('Code - Freeze Rolling 30-Day Window').first().json;
+const doiThreshold = Number(config.doi_critical_threshold ?? 14);
+const sheetUrl = \`https://docs.google.com/spreadsheets/d/\${config.google_sheet_id}\`;
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+const totalUnitsSold = Number(summary.total_units_sold || 0);
+const totalCritical = allProducts.filter(p => p.status_stok === 'KRITIS');
+const totalDeadStock = allProducts.filter(p => p.status_stok === 'DEAD_STOCK').length;
+const totalAman = allProducts.filter(p => p.status_stok === 'AMAN').length;
+const top20 = totalCritical.slice(0,20);
+
+const lines = [
+  \`<b>JUBELIO STOCK ALERT (DOI ≤ \${doiThreshold} Hari)</b>\`,
+  \`Periode: <code>\${escapeHtml(config.start_date)}</code> s/d <code>\${escapeHtml(config.end_date)}</code>\`,
+  \`Produk Induk: <b>\${allProducts.length}</b> (Kritis: <b>\${totalCritical.length}</b> | Aman: \${totalAman} | Dead Stock: \${totalDeadStock})\`,
+  \`Order SHIPPED dihitung: <b>\${Number(summary.orders_counted || 0)}</b>\`,
+  \`SKU inventori dibaca: <b>\${Number(summary.inventory_rows_read || 0)}</b> dari <b>\${Number(summary.inventory_pages_read || 0)}</b> halaman\`,
+  \`Baris penjualan dihitung: <b>\${Number(summary.sales_lines_counted || 0)}</b>\`,
+  ''
+];
+
+if (totalUnitsSold === 0) {
+  lines.push('<b>Catatan:</b> Tidak ada unit terjual pada periode tersebut setelah seluruh validasi internal data lolos.');
+} else if (top20.length === 0) {
+  lines.push('Tidak ada produk induk dalam status kritis.');
+} else {
+  lines.push(\`<b>Top \${top20.length} DOI Terendah — Prioritas Restock:</b>\`);
+  top20.forEach((p,index) => {
+    const name = escapeHtml(p.parent_name).slice(0,48);
+    lines.push(\`\${index+1}. <b>\${name}</b>\\n   DOI: <b>\${p.days_of_inventory} hari</b> | Stok: \${p.active_stock} | Velocity: \${p.sales_velocity_per_day}/hari (30d: \${p.total_sold_30d})\`);
+  });
+}
+lines.push('',\`<a href="\${sheetUrl}">Buka Laporan Lengkap di Google Sheets</a>\`);
+let message = lines.join('\\n');
+if (message.length > 4000) message = message.slice(0,3900) + \`\\n...\\n<a href="\${sheetUrl}">Lihat selengkapnya di Google Sheets</a>\`;
+
+return [{json:{
+  total_processed:allProducts.length,
+  total_critical:totalCritical.length,
+  total_units_sold:totalUnitsSold,
+  telegram_message:message
+}}];
+""".strip()
+node("Code - Format Telegram Alert")["parameters"] = {"mode":"runOnceForAllItems","jsCode":telegram_code}
 
 remove_names = {
     "HTTP Request - Fetch Active Stock",

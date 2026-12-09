@@ -86,7 +86,7 @@
         "url": "https://api2.jubelio.com/login",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"email\": \"fahrirvaldy69@gmail.com\",\n  \"password\": \"Fahrirvaldy69@\"\n}",
+        "jsonBody": "={\n  \"email\": \"CONFIGURE_IN_N8N_SECRET_STORE\",\n  \"password\": \"CONFIGURE_IN_N8N_SECRET_STORE\"\n}",
         "options": {
           "timeout": 30000
         }

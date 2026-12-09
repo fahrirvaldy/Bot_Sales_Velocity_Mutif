@@ -51,6 +51,7 @@ After importing the updated Parent and running once:
 - [ ] Status totals satisfy `KRITIS + AMAN + DEAD_STOCK = total_products`.
 - [ ] No duplicate `parent_id` values.
 - [ ] `sales_windows_received = sales_windows_expected`.
+- [ ] `period_start_iso` and `period_end_iso` differ by exactly 30 × 24 hours.
 - [ ] `inventory_rows_read >= inventory_parent_count`.
 - [ ] `unmapped_sales_lines = 0` and `parent_mapping_validation = PASS_PARENT_IDS_EXIST_IN_INVENTORY`.
 - [ ] Every product row has `parent_name_source` set to `PARENT_ITEM_MATCH` or `MEMBER_FALLBACK`; review all `MEMBER_FALLBACK` rows.
@@ -63,9 +64,10 @@ Export the report tab as CSV and run:
 
 ```bash
 python scripts/validate_report_csv.py Velocity_Report.csv
+python scripts/reconcile_report_sources.py --report Velocity_Report.csv --inventory inventory-pages.json --orders sales-orders.json --details shipped-details.json
 ```
 
-The script checks report structure, category totals, duplicate parent IDs, velocity/DOI arithmetic, status assignment, and summary totals. A PASS here means internal CSV consistency only; it is not independent Jubelio source reconciliation.
+The first script checks internal CSV consistency only. The second script independently recalculates inventory parents, all-warehouse stock, SHIPPED orders, detail coverage, line quantities, velocity, DOI, and status from sanitized source exports. A source reconciliation PASS is the evidence required before a reviewer may approve the report as source-matched.
 
 ## Gate 4 — Independent source reconciliation (mandatory)
 
@@ -74,7 +76,7 @@ Use source data from the exact same rolling timestamp/window as the report. Keep
 Required source extracts:
 
 1. **Inventory** — every page, with `item_id`, `item_code`, `item_name`, `item_group_id`, and `total_stocks.available`; if the API response lacks the total field, include all `location_stocks[].available` values.
-2. **Sales order list** — every page for the exact 30-day window, with `totalCount`, `salesorder_id`, `internal_status`, and transaction date.
+2. **Sales order list** — every page for the exact 30-day window, with `totalCount`, `salesorder_id`, `internal_status`, and transaction date. Wrap this export as `{\"request\":{\"transaction_date_from\":\"<exact period_start_iso>\",\"transaction_date_to\":\"<exact period_end_iso>\"},\"pages\":[...]}` so the reconciliation script can verify the queried window.
 3. **Sales order details** — details for all SHIPPED order IDs, with `salesorder_id` and each item's `item_id`, `item_group_id`, `qty_in_base`, and `qty`.
 
 Reconcile:

@@ -91,12 +91,15 @@
               "completeExpression": "={{ !$response.body.data || $response.body.data.length < 100 }}",
               "limitPagesFetched": true,
               "maxRequests": 100,
-              "requestInterval": 700
+              "requestInterval": 1000
             }
           },
           "timeout": 60000
         }
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "id": "4d5e6f70-4444-4ddd-8eee-444444444444",
@@ -175,12 +178,15 @@
           "timeout": 60000,
           "batching": {
             "batch": {
-              "batchSize": 5,
-              "batchInterval": 1000
+              "batchSize": 1,
+              "batchInterval": 500
             }
           }
         }
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "id": "708192a3-7777-4000-8111-777777777777",

@@ -336,7 +336,7 @@ if (Number(summary.total_products) !== allProducts.length) {
 
 const config = $('Code - Freeze Rolling 30-Day Window').first().json;
 const doiThreshold = Number(config.doi_critical_threshold ?? 14);
-const sheetUrl = \`https://docs.google.com/spreadsheets/d/\${config.google_sheet_id}\`;
+const sheetUrl = `https://docs.google.com/spreadsheets/d/${config.google_sheet_id}`;
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -348,12 +348,12 @@ const totalAman = allProducts.filter(p => p.status_stok === 'AMAN').length;
 const top20 = totalCritical.slice(0,20);
 
 const lines = [
-  \`<b>JUBELIO STOCK ALERT (DOI ≤ \${doiThreshold} Hari)</b>\`,
-  \`Periode: <code>\${escapeHtml(config.start_date)}</code> s/d <code>\${escapeHtml(config.end_date)}</code>\`,
-  \`Produk Induk: <b>\${allProducts.length}</b> (Kritis: <b>\${totalCritical.length}</b> | Aman: \${totalAman} | Dead Stock: \${totalDeadStock})\`,
-  \`Order SHIPPED dihitung: <b>\${Number(summary.orders_counted || 0)}</b>\`,
-  \`SKU inventori dibaca: <b>\${Number(summary.inventory_rows_read || 0)}</b> dari <b>\${Number(summary.inventory_pages_read || 0)}</b> halaman\`,
-  \`Baris penjualan dihitung: <b>\${Number(summary.sales_lines_counted || 0)}</b>\`,
+  `<b>JUBELIO STOCK ALERT (DOI ≤ ${doiThreshold} Hari)</b>`,
+  `Periode: <code>${escapeHtml(config.start_date)}</code> s/d <code>${escapeHtml(config.end_date)}</code>`,
+  `Produk Induk: <b>${allProducts.length}</b> (Kritis: <b>${totalCritical.length}</b> | Aman: ${totalAman} | Dead Stock: ${totalDeadStock})`,
+  `Order SHIPPED dihitung: <b>${Number(summary.orders_counted || 0)}</b>`,
+  `SKU inventori dibaca: <b>${Number(summary.inventory_rows_read || 0)}</b> dari <b>${Number(summary.inventory_pages_read || 0)}</b> halaman`,
+  `Baris penjualan dihitung: <b>${Number(summary.sales_lines_counted || 0)}</b>`,
   ''
 ];
 
@@ -362,15 +362,15 @@ if (totalUnitsSold === 0) {
 } else if (top20.length === 0) {
   lines.push('Tidak ada produk induk dalam status kritis.');
 } else {
-  lines.push(\`<b>Top \${top20.length} DOI Terendah — Prioritas Restock:</b>\`);
+  lines.push(`<b>Top ${top20.length} DOI Terendah — Prioritas Restock:</b>`);
   top20.forEach((p,index) => {
     const name = escapeHtml(p.parent_name).slice(0,48);
-    lines.push(\`\${index+1}. <b>\${name}</b>\\n   DOI: <b>\${p.days_of_inventory} hari</b> | Stok: \${p.active_stock} | Velocity: \${p.sales_velocity_per_day}/hari (30d: \${p.total_sold_30d})\`);
+    lines.push(`${index+1}. <b>${name}</b>\\n   DOI: <b>${p.days_of_inventory} hari</b> | Stok: ${p.active_stock} | Velocity: ${p.sales_velocity_per_day}/hari (30d: ${p.total_sold_30d})`);
   });
 }
-lines.push('',\`<a href="\${sheetUrl}">Buka Laporan Lengkap di Google Sheets</a>\`);
+lines.push('',`<a href="${sheetUrl}">Buka Laporan Lengkap di Google Sheets</a>`);
 let message = lines.join('\\n');
-if (message.length > 4000) message = message.slice(0,3900) + \`\\n...\\n<a href="\${sheetUrl}">Lihat selengkapnya di Google Sheets</a>\`;
+if (message.length > 4000) message = message.slice(0,3900) + `\\n...\\n<a href="${sheetUrl}">Lihat selengkapnya di Google Sheets</a>`;
 
 return [{json:{
   total_processed:allProducts.length,

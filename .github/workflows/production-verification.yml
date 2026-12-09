@@ -1,0 +1,68 @@
+name: Production verification hardening checks
+
+on:
+  push:
+    branches:
+      - production/verification-hardening
+  pull_request:
+    branches:
+      - production/verification-hardening
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Compile Python tools
+        run: |
+          python3 -m py_compile scripts/apply_compact_worker_patch.py
+          python3 -m py_compile scripts/verify_sales_velocity_report.py
+
+      - name: Run reconciliation self-test
+        run: python3 scripts/verify_sales_velocity_report.py --self-test
+
+      - name: Validate worker JSON and trigger schemas
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          expected = {
+              "Jubelio Inventory Compact Worker (Child).json": {
+                  "token": "string",
+                  "inventory_page_size": "number",
+              },
+              "Jubelio Sales Detail Compact Worker (Child).json": {
+                  "token": "string",
+                  "batch_index": "number",
+                  "window_start": "string",
+                  "window_end": "string",
+                  "nominal_window_start": "string",
+                  "nominal_window_end": "string",
+              },
+          }
+
+          for filename, fields in expected.items():
+              workflow = json.loads(Path(filename).read_text(encoding="utf-8"))
+              names = [node["name"] for node in workflow["nodes"]]
+              assert len(names) == len(set(names)), filename + ": duplicate node names"
+              by_name = {node["name"]: node for node in workflow["nodes"]}
+              trigger = by_name["When Executed by Another Workflow"]
+              assert trigger["parameters"]["inputSource"] == "workflowInputs"
+              values = trigger["parameters"]["workflowInputs"]["values"]
+              actual = {item["name"]: item["type"] for item in values}
+              assert actual == fields, (filename, actual)
+              for source, outputs in workflow["connections"].items():
+                  assert source in by_name, (filename, "missing source", source)
+                  for branches in outputs.values():
+                      for branch in branches:
+                          for edge in branch:
+                              assert edge["node"] in by_name, (filename, "missing target", edge["node"])
+              http_nodes = [node for node in workflow["nodes"] if node["type"] == "n8n-nodes-base.httpRequest"]
+              assert http_nodes, filename + ": no HTTP Request nodes"
+              assert all(node.get("retryOnFail") is True for node in http_nodes), filename + ": retry missing"
+              assert workflow.get("active") is False, filename + ": worker must remain inactive"
+          print("WORKER JSON CHECK PASS")
+          PY

@@ -1,0 +1,156 @@
+{
+  "id": "C8tY0R3Mn5Pq7S9V",
+  "name": "Jubelio Inventory Compact Worker",
+  "nodes": [
+    {
+      "id": "a11b22c3-1111-4aaa-8bbb-111111111111",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        240
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "b22c33d4-2222-4bbb-8ccc-222222222222",
+      "name": "Code - Validate Inventory Worker Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const input = $input.all();\nif (input.length !== 1) throw new Error('Inventory worker mengharapkan tepat satu payload.');\nconst payload = input[0].json || {};\nif (typeof payload.token !== 'string' || !payload.token.trim()) {\n  throw new Error('Token Jubelio tidak tersedia pada inventory worker.');\n}\nconst pageSize = Number(payload.inventory_page_size ?? 200);\nif (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 200) {\n  throw new Error('inventory_page_size harus bilangan bulat antara 1 dan 200.');\n}\nreturn [{json:{token:payload.token,inventory_page_size:pageSize}}];"
+      }
+    },
+    {
+      "id": "c33d44e5-3333-4ccc-8ddd-333333333333",
+      "name": "HTTP Request - Fetch All Inventory Pages",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        520,
+        240
+      ],
+      "parameters": {
+        "url": "https://api2.jubelio.com/inventory/",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "pageSize",
+              "value": "={{ $('Code - Validate Inventory Worker Input').first().json.inventory_page_size }}"
+            },
+            {
+              "name": "sortBy",
+              "value": "item_id"
+            },
+            {
+              "name": "sortDirection",
+              "value": "ASC"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Code - Validate Inventory Worker Input').first().json.token }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "name": "page",
+                    "value": "={{ $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.data || $response.body.data.length < Number($('Code - Validate Inventory Worker Input').first().json.inventory_page_size || 200) }}",
+              "limitPagesFetched": true,
+              "maxRequests": 301,
+              "requestInterval": 250
+            }
+          },
+          "timeout": 60000
+        }
+      }
+    },
+    {
+      "id": "d44e55f6-4444-4ddd-8eee-444444444444",
+      "name": "Code - Aggregate All-Warehouse Stock",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Konsolidasi stok semua gudang dan validasi kelengkapan pagination.\n// Endpoint inventori tidak mendokumentasikan totalCount; halaman terakhir harus berisi < PAGE_SIZE baris.\nconst config = $('Code - Validate Inventory Worker Input').first().json;\nconst PAGE_SIZE = Number(config.inventory_page_size ?? 200);\nconst MAX_DATA_PAGES = 300;\nconst MAX_REQUESTS = MAX_DATA_PAGES + 1; // Request ekstra untuk konfirmasi akhir kosong saat jumlah produk tepat kelipatan page size.\nif (!Number.isInteger(PAGE_SIZE) || PAGE_SIZE < 1 || PAGE_SIZE > 200) {\n  throw new Error('inventory_page_size harus bilangan bulat antara 1 dan 200 sesuai dokumentasi API Jubelio.');\n}\nconst ALLOWED_LOCATION_CODES = []; // Kosong = seluruh gudang.\nconst allowedSet = new Set(ALLOWED_LOCATION_CODES.map(v => String(v).trim().toUpperCase()));\nconst useLocationFilter = allowedSet.size > 0;\n\nconst inputPages = $input.all().map(i => i.json);\nconst responsePages = [];\nconst rows = [];\nfor (const payload of inputPages) {\n  if (Array.isArray(payload)) {\n    responsePages.push(payload);\n    rows.push(...payload);\n  } else if (Array.isArray(payload?.data)) {\n    responsePages.push(payload.data);\n    rows.push(...payload.data);\n  } else if (Array.isArray(payload?.items)) {\n    responsePages.push(payload.items);\n    rows.push(...payload.items);\n  } else if (payload && typeof payload === 'object' && payload.item_id !== undefined) {\n    rows.push(payload);\n  }\n}\n\nif (responsePages.length === 0) {\n  throw new Error('Respons inventori tidak berisi envelope data[] per halaman; kelengkapan pagination tidak dapat diverifikasi. Laporan tidak ditulis.');\n}\nconst lastPageCount = responsePages[responsePages.length - 1].length;\nconst nonEmptyPages = responsePages.filter(page => page.length > 0).length;\n\n// Semua halaman sebelum halaman terakhir harus penuh.\nfor (let i = 0; i < responsePages.length - 1; i++) {\n  if (responsePages[i].length !== PAGE_SIZE) {\n    throw new Error(\n      'Halaman inventori ke-' + (i + 1) + ' hanya berisi ' + responsePages[i].length +\n      ' dari ' + PAGE_SIZE + ' baris sebelum halaman terakhir. Kelengkapan data tidak dapat dibuktikan; laporan tidak ditulis.'\n    );\n  }\n}\n\n// Maksimal 300 halaman data. Request ke-301 hanya mengonfirmasi akhir kosong jika jumlah produk tepat kelipatan PAGE_SIZE.\nif (nonEmptyPages > MAX_DATA_PAGES) {\n  throw new Error(\n    'Inventori melebihi batas aman ' + MAX_DATA_PAGES + ' halaman data (' +\n    nonEmptyPages + ' halaman berisi produk). Proses perlu dipartisi; laporan tidak ditulis.'\n  );\n}\nif (responsePages.length >= MAX_REQUESTS && lastPageCount >= PAGE_SIZE) {\n  throw new Error(\n    'Pagination inventori mencapai batas request ' + MAX_REQUESTS + ' dan halaman terakhir masih penuh (' +\n    lastPageCount + ' produk). API inventori tidak menyediakan totalCount, sehingga masih mungkin ada halaman berikutnya. ' +\n    'Laporan tidak ditulis.'\n  );\n}\nif (lastPageCount >= PAGE_SIZE) {\n  throw new Error(\n    'Pagination inventori belum mencapai halaman akhir parsial/kosong. Halaman diterima: ' +\n    responsePages.length + '; jumlah produk: ' + rows.length + '; batas data: ' + MAX_DATA_PAGES +\n    ' halaman. Laporan tidak ditulis.'\n  );\n}\nif (rows.length === 0) {\n  throw new Error('Fetch Active Stock mengembalikan 0 produk. Laporan lama dipertahankan.');\n}\n\nconst stockByParent = {};\nconst itemIdToParent = {};\nconst seenItemIds = new Set();\nlet totalActiveStockAll = 0;\nlet duplicateInventoryRows = 0;\nlet rowsWithoutStableId = 0;\nlet negativeAvailableRows = 0;\n\nfunction readAvailableStock(inv) {\n  if (inv.total_stocks && inv.total_stocks.available !== undefined && inv.total_stocks.available !== null) {\n    const value = Number(inv.total_stocks.available);\n    if (!Number.isFinite(value)) throw new Error('Nilai total_stocks.available bukan angka untuk item_id ' + inv.item_id);\n    if (value < 0) negativeAvailableRows++;\n    return Math.max(0, value);\n  }\n  if (Array.isArray(inv.location_stocks)) {\n    let sum = 0;\n    for (const loc of inv.location_stocks) {\n      if (loc.available === undefined || loc.available === null || !Number.isFinite(Number(loc.available))) {\n        throw new Error('location_stocks.available tidak valid untuk item_id ' + inv.item_id);\n      }\n      const value = Number(loc.available);\n      if (value < 0) negativeAvailableRows++;\n      if (useLocationFilter) {\n        const code = String(loc.location_code ?? '').trim().toUpperCase();\n        if (allowedSet.has(code)) sum += Math.max(0, value);\n      } else {\n        sum += Math.max(0, value);\n      }\n    }\n    return sum;\n  }\n  throw new Error('Field total_stocks.available dan location_stocks tidak tersedia untuk item_id ' + inv.item_id + '. Stok tidak boleh diasumsikan nol.');\n}\n\nfor (const inv of rows) {\n  const itemId = inv.item_id === undefined || inv.item_id === null ? null : String(inv.item_id).trim();\n  const stableKey = itemId; // item_id menjadi kunci stabil; item_code tidak perlu disimpan dalam lookup kedua.\n  if (!stableKey) {\n    rowsWithoutStableId++;\n    throw new Error('Produk inventori tidak memiliki item_id. Laporan tidak ditulis.');\n  }\n  if (seenItemIds.has(stableKey)) {\n    duplicateInventoryRows++;\n    throw new Error(\n      'item_id/SKU inventori duplikat ditemukan (' + stableKey +\n      '). Pagination mungkin bergeser atau respons mengandung duplikasi; laporan tidak ditulis.'\n    );\n  }\n  seenItemIds.add(stableKey);\n\n  const groupId = inv.item_group_id === undefined || inv.item_group_id === null || String(inv.item_group_id).trim() === ''\n    ? null : String(inv.item_group_id).trim();\n  const parentId = groupId || itemId;\n  if (!parentId) throw new Error('ID parent produk tidak dapat ditentukan untuk item ' + stableKey);\n\n  const stock = readAvailableStock(inv);\n  totalActiveStockAll += stock;\n  if (!stockByParent[parentId]) {\n    stockByParent[parentId] = {\n      parent_id:parentId,\n      parent_name:String(inv.item_name || 'Group-' + parentId).trim(),\n      active_stock:0,\n      inventory_item_count:0\n    };\n  }\n  stockByParent[parentId].active_stock += stock;\n  stockByParent[parentId].inventory_item_count += 1;\n\n  if (itemId) {\n    if (itemIdToParent[itemId] && itemIdToParent[itemId] !== parentId) {\n      throw new Error('Konflik mapping item_id ' + itemId + ' ke lebih dari satu parent.');\n    }\n    itemIdToParent[itemId] = parentId;\n  }\n}\n\nif (Object.keys(stockByParent).length === 0) {\n  throw new Error('Tidak ada parent produk yang berhasil dipetakan dari inventori. Laporan lama dipertahankan.');\n}\n\nreturn [{\n  json:{\n    inventory_pages_read:nonEmptyPages,\n    inventory_requests_read:responsePages.length,\n    inventory_page_size:PAGE_SIZE,\n    inventory_last_page_rows:lastPageCount,\n    inventory_rows_read:seenItemIds.size,\n    duplicate_inventory_rows:duplicateInventoryRows,\n    rows_without_stable_id:rowsWithoutStableId,\n    negative_available_rows:negativeAvailableRows,\n    total_parents:Object.keys(stockByParent).length,\n    total_active_stock_all:totalActiveStockAll,\n    stock_by_parent:stockByParent,\n    item_id_to_parent:itemIdToParent\n  }\n}];"
+      }
+    }
+  ],
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Code - Validate Inventory Worker Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Validate Inventory Worker Input": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request - Fetch All Inventory Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request - Fetch All Inventory Pages": {
+      "main": [
+        [
+          {
+            "node": "Code - Aggregate All-Warehouse Stock",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": false
+  },
+  "versionId": "8c7b6a5d-4444-4ccc-aaaa-cccccccccccc",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "tags": []
+}

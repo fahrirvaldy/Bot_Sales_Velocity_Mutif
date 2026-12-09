@@ -1,0 +1,30 @@
+name: Validate compact Jubelio workflows
+
+on:
+  push:
+    branches:
+      - hardening/production-readiness-2026-12-09
+  pull_request:
+    paths:
+      - "Jubelio Inventory Compact Worker (Child).json"
+      - "Jubelio Sales Detail Compact Worker (Child).json"
+      - "Jubelio Sales Velocity & DOI Monitor (Production v2 - Parent Product).json"
+      - "scripts/**"
+      - ".github/workflows/validate-compact-workers.yml"
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Validate workflow package
+        run: python scripts/validate_compact_workers.py

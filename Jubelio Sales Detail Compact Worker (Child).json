@@ -24,31 +24,136 @@
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// Validasi kontrak input dari workflow utama sebelum membuat HTTP request.\nconst input = $input.all();\nif (input.length !== 1) {\n  throw new Error('Worker mengharapkan tepat satu payload ringkas dari workflow utama.');\n}\nconst payload = input[0].json || {};\nif (typeof payload.token !== 'string' || !payload.token.trim()) {\n  throw new Error('Token Jubelio tidak tersedia pada input worker.');\n}\nif (!Array.isArray(payload.orders) || payload.orders.length === 0) {\n  throw new Error('Worker menerima daftar orders kosong. Untuk hari tanpa SHIPPED orders, worker tidak perlu dipanggil.');\n}\nif (!Array.isArray(payload.parent_ids) || payload.parent_ids.length === 0) {\n  throw new Error('parent_ids tidak valid pada input worker.');\n}\nif (!payload.item_id_to_parent || typeof payload.item_id_to_parent !== 'object' || Array.isArray(payload.item_id_to_parent)) {\n  throw new Error('item_id_to_parent tidak valid pada input worker.');\n}\nconst seen = new Set();\nconst orders = payload.orders.map((order,index) => {\n  const id = String(order?.salesorder_id ?? '').trim();\n  if (!id) throw new Error('salesorder_id kosong pada input worker, indeks ' + index);\n  if (seen.has(id)) throw new Error('salesorder_id duplikat pada input worker: ' + id);\n  seen.add(id);\n  return {salesorder_id:id};\n});\nreturn [{json:{\n  token:payload.token,\n  orders,\n  requested_order_count:orders.length,\n  parent_ids:payload.parent_ids.map(String),\n  item_id_to_parent:payload.item_id_to_parent\n}}];"
+        "jsCode": "// Worker menerima satu tanggal window dan daftar parent ringkas.\nconst input = $input.all();\nif (input.length !== 1) throw new Error('Sales worker mengharapkan tepat satu input window.');\nconst payload = input[0].json || {};\nif (typeof payload.token !== 'string' || !payload.token.trim()) {\n  throw new Error('Token Jubelio tidak tersedia pada sales worker.');\n}\nconst batchIndex = Number(payload.batch_index);\nconst startMs = Date.parse(payload.window_start);\nconst endMs = Date.parse(payload.window_end);\nconst nominalStartMs = Date.parse(payload.nominal_window_start ?? payload.window_start);\nconst nominalEndMs = Date.parse(payload.nominal_window_end ?? payload.window_end);\nif (!Number.isInteger(batchIndex) || batchIndex < 1) throw new Error('batch_index tidak valid.');\nif (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {\n  throw new Error('Rentang tanggal worker tidak valid.');\n}\nif (!Number.isFinite(nominalStartMs) || !Number.isFinite(nominalEndMs) || nominalEndMs <= nominalStartMs) {\n  throw new Error('Rentang nominal worker tidak valid.');\n}\nif (!Array.isArray(payload.parent_ids) || payload.parent_ids.length === 0) {\n  throw new Error('parent_ids hasil inventory worker tidak tersedia.');\n}\nreturn [{json:{\n  token:payload.token,\n  batch_index:batchIndex,\n  window_start:new Date(startMs).toISOString(),\n  window_end:new Date(endMs).toISOString(),\n  nominal_window_start:new Date(nominalStartMs).toISOString(),\n  nominal_window_end:new Date(nominalEndMs).toISOString(),\n  parent_ids:[...new Set(payload.parent_ids.map(String))]\n}}];"
       }
     },
     {
       "id": "3c4d5e6f-3333-4ccc-8ddd-333333333333",
-      "name": "Code - Expand Worker Orders",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
+      "name": "HTTP Request - Fetch Sales Orders (Window)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
       "position": [
         480,
         240
       ],
       "parameters": {
-        "mode": "runOnceForAllItems",
-        "jsCode": "const worker = $('Code - Validate Worker Input').first().json;\nreturn worker.orders.map(order => ({json:{salesorder_id:order.salesorder_id}}));"
+        "url": "https://api2.jubelio.com/sales/v2/orders/",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "page_size",
+              "value": "100"
+            },
+            {
+              "name": "sort_direction",
+              "value": "ASC"
+            },
+            {
+              "name": "sort_by",
+              "value": "salesorder_id"
+            },
+            {
+              "name": "transaction_date_from",
+              "value": "={{ $('Code - Validate Worker Input').first().json.window_start }}"
+            },
+            {
+              "name": "transaction_date_to",
+              "value": "={{ $('Code - Validate Worker Input').first().json.window_end }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Code - Validate Worker Input').first().json.token }}"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "name": "page",
+                    "value": "={{ $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.data || $response.body.data.length < 100 }}",
+              "limitPagesFetched": true,
+              "maxRequests": 100,
+              "requestInterval": 700
+            }
+          },
+          "timeout": 60000
+        }
       }
     },
     {
       "id": "4d5e6f70-4444-4ddd-8eee-444444444444",
+      "name": "Code - Validate & Filter Shipped Orders",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        240
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Validasi totalCount sales dan filter SHIPPED sebelum detail dipanggil.\nconst PAGE_SIZE = 100;\nconst MAX_REQUESTS = 100;\nconst raw = $input.all().map(i => i.json);\nconst pages = [];\nconst orders = [];\nconst totals = [];\n\nfor (const payload of raw) {\n  if (Array.isArray(payload?.data)) {\n    pages.push(payload.data);\n    orders.push(...payload.data);\n    if (payload.totalCount !== undefined && payload.totalCount !== null) totals.push(Number(payload.totalCount));\n  } else if (Array.isArray(payload?.items)) {\n    pages.push(payload.items);\n    orders.push(...payload.items);\n    if (payload.totalCount !== undefined && payload.totalCount !== null) totals.push(Number(payload.totalCount));\n  } else if (Array.isArray(payload)) {\n    pages.push(payload);\n    orders.push(...payload);\n  }\n}\nif (totals.length === 0) throw new Error('API sales tidak mengembalikan totalCount; pagination tidak dapat diverifikasi.');\nif (totals.some(v => !Number.isFinite(v) || v < 0) || new Set(totals).size > 1) {\n  throw new Error('totalCount sales tidak valid atau berubah antarhalaman.');\n}\nconst expectedTotal = totals[0];\nconst receivedTotal = orders.length;\nconst lastPageCount = pages.length ? pages[pages.length - 1].length : 0;\n\nfor (let i = 0; i < pages.length - 1; i++) {\n  if (pages[i].length !== PAGE_SIZE) {\n    throw new Error('Pagination sales tidak berurutan: halaman ' + (i + 1) +\n      ' hanya berisi ' + pages[i].length + ' dari ' + PAGE_SIZE + ' order.');\n  }\n}\nif (pages.length >= MAX_REQUESTS && lastPageCount >= PAGE_SIZE && receivedTotal < expectedTotal) {\n  throw new Error('Pagination sales melewati batas ' + MAX_REQUESTS + ' request: diterima ' +\n    receivedTotal + ' dari totalCount ' + expectedTotal + '. Perkecil rentang tanggal.');\n}\nif (receivedTotal !== expectedTotal) {\n  throw new Error('Pagination sales tidak lengkap: diterima ' + receivedTotal +\n    ' dari totalCount ' + expectedTotal + '. Data tidak boleh dilaporkan parsial.');\n}\n\nconst unique = new Map();\nfor (const order of orders) {\n  const rawId = order.salesorder_id ?? order.id;\n  if (rawId === undefined || rawId === null) throw new Error('Sales order tanpa salesorder_id.');\n  const id = String(rawId);\n  if (unique.has(id)) throw new Error('Sales order duplikat pada pagination: ' + id);\n  unique.set(id, order);\n}\n\nconst cfg = $('Code - Validate Worker Input').first().json;\nconst shipped = [];\nfor (const [id, order] of unique) {\n  if (String(order.internal_status ?? '').trim().toUpperCase() !== 'SHIPPED') continue;\n  shipped.push({json:{salesorder_id:id}});\n}\n\nif (shipped.length === 0) {\n  return [{json:{\n    skip_detail:true,\n    batch_index:cfg.batch_index,\n    window_start:cfg.window_start,\n    window_end:cfg.window_end,\n    nominal_window_start:cfg.nominal_window_start,\n    nominal_window_end:cfg.nominal_window_end,\n    api_total_count:expectedTotal,\n    orders_fetched:0,\n    sales_lines_counted:0,\n    orders:[]\n  }}];\n}\nreturn shipped;"
+      }
+    },
+    {
+      "id": "5e6f7081-5555-4eee-8fff-555555555555",
+      "name": "IF - Has Shipped Orders",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        960,
+        240
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "f0e1d2c3-b4a5-4697-8c0d-1e2f3a4b5c6d",
+              "leftValue": "={{ $json.skip_detail }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6f708192-6666-4fff-8000-666666666666",
       "name": "HTTP Request - Fetch Order Details",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        720,
-        240
+        1200,
+        144
       ],
       "parameters": {
         "method": "GET",
@@ -78,17 +183,31 @@
       }
     },
     {
-      "id": "5e6f7081-5555-4eee-8fff-555555555555",
+      "id": "708192a3-7777-4000-8111-777777777777",
       "name": "Code - Aggregate Parent Quantities",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        960,
-        240
+        1440,
+        144
       ],
       "parameters": {
         "mode": "runOnceForAllItems",
-        "jsCode": "// Ringkas detail salesorder menjadi qty per parent dalam satu eksekusi harian.\nconst details = $input.all();\nconst worker = $('Code - Validate Worker Input').first().json;\nconst parentIds = new Set(worker.parent_ids || []);\nconst itemIdToParent = worker.item_id_to_parent || {};\nconst requestedIds = new Set(worker.orders.map(o => String(o.salesorder_id)));\nconst orders = [];\nconst seen = new Set();\nlet totalSalesLines = 0;\n\nfor (const item of details) {\n  const d = item.json?.data ?? item.json;\n  const idRaw = d?.salesorder_id ?? d?.id;\n  if (idRaw === undefined || idRaw === null) {\n    throw new Error('Respons detail sales order tidak menyertakan salesorder_id.');\n  }\n  const id = String(idRaw);\n  if (seen.has(id)) throw new Error('Respons detail sales order duplikat untuk ID ' + id);\n  if (!requestedIds.has(id)) throw new Error('Detail order ' + id + ' tidak ada dalam daftar order SHIPPED worker.');\n  seen.add(id);\n\n  if (!Array.isArray(d.items)) {\n    throw new Error('Detail sales order ' + id + ' tidak memiliki items[]; penjualan tidak boleh dianggap nol.');\n  }\n  if (d.items.length === 0) {\n    throw new Error('Detail sales order ' + id + ' memiliki items[] kosong.');\n  }\n\n  const qtyByParent = {};\n  let salesLinesInOrder = 0;\n\n  for (let index = 0; index < d.items.length; index++) {\n    const li = d.items[index];\n    const rawQty = li.qty_in_base !== undefined && li.qty_in_base !== null ? li.qty_in_base : li.qty;\n    const qty = Number(rawQty);\n    if (rawQty === undefined || rawQty === null || !Number.isFinite(qty) || qty < 0) {\n      throw new Error('Kuantitas item tidak valid pada sales order ' + id + ', baris ' + (index + 1));\n    }\n    if (qty === 0) continue;\n\n    const itemId = li.item_id === undefined || li.item_id === null ? null : String(li.item_id).trim();\n    const groupId = li.item_group_id === undefined || li.item_group_id === null || String(li.item_group_id).trim() === ''\n      ? null : String(li.item_group_id).trim();\n    const mappedParent = itemId ? itemIdToParent[itemId] : null;\n\n    if (groupId && mappedParent && groupId !== mappedParent) {\n      throw new Error('Konflik item_group_id dan mapping item_id pada sales order ' + id + ', item ' + itemId);\n    }\n    const parentId = groupId || mappedParent;\n    if (!parentId) {\n      throw new Error('Item pada sales order ' + id + ' tidak memiliki item_group_id dan mapping item_id inventori.');\n    }\n    if (!parentIds.has(String(parentId))) {\n      throw new Error('Parent produk ' + parentId + ' dari sales order ' + id + ' tidak ditemukan dalam inventori tervalidasi.');\n    }\n\n    const key = String(parentId);\n    qtyByParent[key] = (qtyByParent[key] || 0) + qty;\n    salesLinesInOrder++;\n    totalSalesLines++;\n  }\n\n  if (salesLinesInOrder === 0) {\n    throw new Error('Sales order SHIPPED ' + id + ' tidak memiliki kuantitas item positif.');\n  }\n  orders.push({\n    salesorder_id:id,\n    qty_by_parent:qtyByParent,\n    sales_lines_counted:salesLinesInOrder\n  });\n}\n\nreturn [{json:{orders_fetched:orders.length,sales_lines_counted:totalSalesLines,orders}}];"
+        "jsCode": "// Detail mentah hanya berada di eksekusi worker satu hari; keluarkan ringkasan per order/parent.\nconst details = $input.all();\nconst cfg = $('Code - Validate Worker Input').first().json;\nconst parentIds = new Set(cfg.parent_ids);\nconst requestedItems = $('Code - Validate & Filter Shipped Orders').all();\nconst requestedIds = new Set(requestedItems\n  .filter(item => item.json?.skip_detail !== true)\n  .map(item => String(item.json.salesorder_id)));\nconst orders = [];\nconst seen = new Set();\nlet totalSalesLines = 0;\n\nfor (const item of details) {\n  const d = item.json?.data ?? item.json;\n  const idRaw = d?.salesorder_id ?? d?.id;\n  if (idRaw === undefined || idRaw === null) throw new Error('Detail tidak menyertakan salesorder_id.');\n  const id = String(idRaw);\n  if (!requestedIds.has(id)) throw new Error('Detail order ' + id + ' tidak terdapat pada daftar SHIPPED worker.');\n  if (seen.has(id)) throw new Error('Detail order duplikat: ' + id);\n  seen.add(id);\n  if (!Array.isArray(d.items)) throw new Error('Detail order ' + id + ' tidak memiliki items[].');\n  if (d.items.length === 0) throw new Error('Detail order ' + id + ' memiliki items[] kosong.');\n\n  const qtyByParent = {};\n  let salesLines = 0;\n  for (let index = 0; index < d.items.length; index++) {\n    const li = d.items[index];\n    const rawQty = li.qty_in_base !== undefined && li.qty_in_base !== null ? li.qty_in_base : li.qty;\n    const qty = Number(rawQty);\n    if (rawQty === undefined || rawQty === null || !Number.isFinite(qty) || qty < 0) {\n      throw new Error('Kuantitas invalid pada order ' + id + ', baris ' + (index + 1));\n    }\n    if (qty === 0) continue;\n\n    const itemId = li.item_id === undefined || li.item_id === null ? null : String(li.item_id).trim();\n    const groupId = li.item_group_id === undefined || li.item_group_id === null || String(li.item_group_id).trim() === ''\n      ? null : String(li.item_group_id).trim();\n    // Item tanpa group menggunakan item_id hanya jika item itu sendiri merupakan parent inventori.\n    const parentId = groupId || (itemId && parentIds.has(itemId) ? itemId : null);\n    if (!parentId) {\n      throw new Error('Detail order ' + id + ' tidak memiliki item_group_id dan item_id bukan parent inventori.');\n    }\n    if (!parentIds.has(String(parentId))) {\n      throw new Error('Parent ' + parentId + ' pada order ' + id + ' tidak terdapat dalam inventori tervalidasi.');\n    }\n    qtyByParent[String(parentId)] = (qtyByParent[String(parentId)] || 0) + qty;\n    salesLines++;\n    totalSalesLines++;\n  }\n  if (salesLines === 0) throw new Error('Order SHIPPED ' + id + ' tidak memiliki kuantitas item positif.');\n  orders.push({salesorder_id:id,qty_by_parent:qtyByParent,sales_lines_counted:salesLines});\n}\n\nif (seen.size !== requestedIds.size) {\n  const missing = [...requestedIds].filter(id => !seen.has(id)).slice(0,10);\n  throw new Error('Detail SHIPPED tidak lengkap: diterima ' + seen.size + ' dari ' +\n    requestedIds.size + '. Contoh ID hilang: ' + missing.join(', '));\n}\nreturn [{json:{\n  batch_index:cfg.batch_index,\n  window_start:cfg.window_start,\n  window_end:cfg.window_end,\n  nominal_window_start:cfg.nominal_window_start,\n  nominal_window_end:cfg.nominal_window_end,\n  orders_fetched:orders.length,\n  sales_lines_counted:totalSalesLines,\n  orders\n}}];"
+      }
+    },
+    {
+      "id": "8192a3b4-8888-4111-8222-888888888888",
+      "name": "Code - Empty Daily Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1200,
+        336
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const cfg = $('Code - Validate Worker Input').first().json;\nconst page = $('Code - Validate & Filter Shipped Orders').first().json;\nreturn [{json:{\n  batch_index:cfg.batch_index,\n  window_start:cfg.window_start,\n  window_end:cfg.window_end,\n  nominal_window_start:cfg.nominal_window_start,\n  nominal_window_end:cfg.nominal_window_end,\n  api_total_count:Number(page.api_total_count || 0),\n  orders_fetched:0,\n  sales_lines_counted:0,\n  orders:[]\n}}];"
       }
     }
   ],
@@ -108,18 +227,47 @@
       "main": [
         [
           {
-            "node": "Code - Expand Worker Orders",
+            "node": "HTTP Request - Fetch Sales Orders (Window)",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Code - Expand Worker Orders": {
+    "HTTP Request - Fetch Sales Orders (Window)": {
+      "main": [
+        [
+          {
+            "node": "Code - Validate & Filter Shipped Orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Validate & Filter Shipped Orders": {
+      "main": [
+        [
+          {
+            "node": "IF - Has Shipped Orders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF - Has Shipped Orders": {
       "main": [
         [
           {
             "node": "HTTP Request - Fetch Order Details",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code - Empty Daily Summary",
             "type": "main",
             "index": 0
           }

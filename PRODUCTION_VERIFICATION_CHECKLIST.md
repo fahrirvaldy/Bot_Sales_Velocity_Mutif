@@ -52,7 +52,8 @@ After importing the updated Parent and running once:
 - [ ] No duplicate `parent_id` values.
 - [ ] `sales_windows_received = sales_windows_expected`.
 - [ ] `inventory_rows_read >= inventory_parent_count`.
-- [ ] `unmapped_sales_lines = 0` and `parent_mapping_conflicts = 0`.
+- [ ] `unmapped_sales_lines = 0` and `parent_mapping_validation = PASS_PARENT_IDS_EXIST_IN_INVENTORY`.
+- [ ] `parent_names_from_master + parent_names_fallback = inventory_parent_count`; review every fallback name to confirm it is an acceptable product display name.
 - [ ] DOI is sorted ascending; when DOI ties, velocity is sorted descending.
 - [ ] Telegram counts and product counts match the Execution Summary and PRODUCT rows.
 - [ ] Telegram title says DOI terendah/prioritas restock, not fastest sales velocity.
@@ -79,6 +80,7 @@ Reconcile:
 - [ ] Inventory source row count equals the worker's `inventory_rows_read`.
 - [ ] Aggregate inventory parent count equals the worker's `inventory_parent_count`.
 - [ ] For every sampled parent, available stock equals the sum of all child SKU available quantities across all warehouses.
+- [ ] Review `parent_names_fallback`: a fallback means no inventory row had `item_id = parent_id`, so the name was taken from a member SKU; verify such names are acceptable.
 - [ ] The number of unique SHIPPED orders equals `orders_counted`; no PENDING/cancelled/non-SHIPPED order is included.
 - [ ] Detail coverage equals the count of requested SHIPPED order IDs.
 - [ ] Total counted sales lines equal the worker's `sales_lines_counted`.

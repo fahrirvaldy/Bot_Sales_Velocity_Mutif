@@ -6,6 +6,7 @@ reconcile the report against raw Jubelio inventory/order API exports.
 """
 from __future__ import annotations
 import argparse, csv, math, sys
+from datetime import datetime
 from pathlib import Path
 from collections import Counter
 
@@ -17,7 +18,7 @@ REQUIRED = {
     "parent_mapping_validation", "parent_names_from_master", "parent_names_fallback", "inventory_requests_read", "inventory_last_page_rows",
     "inventory_page_size", "duplicate_inventory_rows", "negative_available_rows",
     "sales_windows_expected", "sales_windows_received", "total_products", "critical_products",
-    "safe_products", "dead_stock_products", "total_units_sold", "period_start", "period_end",
+    "safe_products", "dead_stock_products", "total_units_sold", "period_start", "period_end", "period_start_iso", "period_end_iso",
     "doi_critical_threshold", "workflow_validation_status", "source_reconciliation_status",
 }
 GLOBAL_FIELDS = REQUIRED - {"record_type", "parent_id", "parent_name", "total_sold_30d",
@@ -55,6 +56,10 @@ def validate(path: Path):
     if not products: raise ValueError("Tidak ada baris PRODUCT")
     if (rows[0].get("record_type") or "").strip() != "EXECUTION_SUMMARY": raise ValueError("EXECUTION_SUMMARY harus menjadi baris data pertama")
     s = summaries[0]
+    start_iso = datetime.fromisoformat((s.get("period_start_iso") or "").replace("Z","+00:00"))
+    end_iso = datetime.fromisoformat((s.get("period_end_iso") or "").replace("Z","+00:00"))
+    if (end_iso - start_iso).total_seconds() != 30 * 24 * 60 * 60:
+        raise ValueError("Periode rolling report harus tepat 30 x 24 jam")
     threshold = num(s.get("doi_critical_threshold"), "doi_critical_threshold", 2)
     ids, counts, total_sold, previous = [], Counter(), 0.0, None
     for row_no, row in enumerate(products, start=2):

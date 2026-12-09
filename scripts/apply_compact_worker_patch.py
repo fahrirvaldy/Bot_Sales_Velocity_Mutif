@@ -217,7 +217,11 @@ for (let i = 1; i <= expectedWindows; i++) {
     const entries = Object.entries(qtyByParent)
       .map(([parentId, qty]) => [String(parentId), Number(qty)])
       .sort((a,b) => a[0].localeCompare(b[0]));
-    const signature = JSON.stringify(entries);
+    const lineCount = Number(order.sales_lines_counted ?? entries.length);
+    if (!Number.isInteger(lineCount) || lineCount < entries.length) {
+      throw new Error('sales_lines_counted tidak valid pada sales order ' + orderId);
+    }
+    const signature = JSON.stringify({entries,lineCount});
 
     if (countedOrders.has(orderId)) {
       duplicateOrdersAcrossWindows++;
@@ -240,10 +244,6 @@ for (let i = 1; i <= expectedWindows; i++) {
       parent.total_sold_30d += qty;
     }
 
-    const lineCount = Number(order.sales_lines_counted ?? entries.length);
-    if (!Number.isInteger(lineCount) || lineCount < entries.length) {
-      throw new Error('sales_lines_counted tidak valid pada sales order ' + orderId);
-    }
     salesLinesCounted += lineCount;
   }
 }

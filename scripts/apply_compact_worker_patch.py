@@ -365,12 +365,12 @@ if (totalUnitsSold === 0) {
   lines.push(`<b>Top ${top20.length} DOI Terendah — Prioritas Restock:</b>`);
   top20.forEach((p,index) => {
     const name = escapeHtml(p.parent_name).slice(0,48);
-    lines.push(`${index+1}. <b>${name}</b>\\n   DOI: <b>${p.days_of_inventory} hari</b> | Stok: ${p.active_stock} | Velocity: ${p.sales_velocity_per_day}/hari (30d: ${p.total_sold_30d})`);
+    lines.push(`${index+1}. <b>${name}</b>\n   DOI: <b>${p.days_of_inventory} hari</b> | Stok: ${p.active_stock} | Velocity: ${p.sales_velocity_per_day}/hari (30d: ${p.total_sold_30d})`);
   });
 }
 lines.push('',`<a href="${sheetUrl}">Buka Laporan Lengkap di Google Sheets</a>`);
-let message = lines.join('\\n');
-if (message.length > 4000) message = message.slice(0,3900) + `\\n...\\n<a href="${sheetUrl}">Lihat selengkapnya di Google Sheets</a>`;
+let message = lines.join('\n');
+if (message.length > 4000) message = message.slice(0,3900) + `\n...\n<a href="${sheetUrl}">Lihat selengkapnya di Google Sheets</a>`;
 
 return [{json:{
   total_processed:allProducts.length,

@@ -48,7 +48,7 @@ traffic before increasing the request interval further.
 
 ## Source exports required for a complete reconciliation
 
-Create these four files from the same exact execution window. Keep timestamps and IDs
+Create these five files from the same exact execution window. Keep timestamps and IDs
 unchanged. Remove authorization headers, tokens, email addresses, and other secrets
 before sharing.
 
@@ -95,7 +95,7 @@ python scripts/verify_sales_velocity_report.py \
   --sales-windows sales_windows.json \
   --sales-details sales_order_details.json \
   --report-csv Velocity_Report.csv \
-  --window-start "YYYY-MM-DDTHH:MM:SS.000+07:00" \
+  --summary-csv Execution_Summary.csv \\\n  --window-start "YYYY-MM-DDTHH:MM:SS.000+07:00" \
   --window-end "YYYY-MM-DDTHH:MM:SS.000+07:00" \
   --inventory-page-size 200 \
   --sales-page-size 100 \

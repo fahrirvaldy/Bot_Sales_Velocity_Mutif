@@ -46,10 +46,10 @@ These are conservative starting settings after the reported HTTP 429 error. A 42
 ## Apply locally
 
 1. Download/clone this branch.
-2. Export the current Parent workflow from n8n. Keep the export on your own computer because it contains the current login configuration.
-3. Import both child Worker JSON files into the same n8n workspace/project as Parent.
+2. Use the **original Production v2 Parent export** that was used as the input to the earlier compact patch and that still contains the node `Code - Generate 5-Day Order Windows`. Keep the export on your own computer because it contains the current login configuration. Back up the currently running compact Parent separately. Do not pass an already-patched compact Parent export to this baseline patcher; it expects the original node layout.
+3. If earlier compact Workers already exist in n8n, rename those previous versions (for example, add `- previous` to their names) or update them in place. Then import the two updated Worker JSON files into the same n8n workspace/project as Parent so you can clearly identify the hardened versions.
 4. Open each Worker's `When Executed by Another Workflow` node and configure the fields listed above. Save both Workers.
-5. Run the local patcher against the local Parent export:
+6. Run the local patcher against that original local Parent export:
 
 ```bash
 python scripts/apply_compact_worker_patch.py \
@@ -57,9 +57,9 @@ python scripts/apply_compact_worker_patch.py \
   "Jubelio Sales Velocity & DOI Monitor (Compact Workers).json"
 ```
 
-6. Import the generated `Jubelio Sales Velocity & DOI Monitor (Compact Workers).json` as a new workflow.
-7. In both Parent `Execute Workflow` nodes, select the imported Worker using the n8n workflow picker. Do not rely on the example workflow IDs embedded in the JSON; import may assign different IDs.
-8. Confirm the Parent's Jubelio login node remains unchanged. Do not copy credentials into either Worker.
+7. Import the generated `Jubelio Sales Velocity & DOI Monitor (Compact Workers).json` as a new workflow.
+8. In both Parent `Execute Workflow` nodes, select the imported Worker using the n8n workflow picker. Do not rely on the example workflow IDs embedded in the JSON; import may assign different IDs.
+9. Confirm the Parent's Jubelio login node remains unchanged. Do not copy credentials into either Worker.
 
 ## Google Sheets layout required by the generated Parent
 

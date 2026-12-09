@@ -14,7 +14,7 @@ REQUIRED = {
     "sales_velocity_per_day", "active_stock", "days_of_inventory", "status_stok",
     "orders_counted", "sales_lines_counted", "inventory_rows_read", "inventory_pages_read",
     "inventory_parent_count", "duplicate_orders_across_windows", "unmapped_sales_lines",
-    "parent_mapping_conflicts", "inventory_requests_read", "inventory_last_page_rows",
+    "parent_mapping_validation", "parent_names_from_master", "parent_names_fallback", "inventory_requests_read", "inventory_last_page_rows",
     "inventory_page_size", "duplicate_inventory_rows", "negative_available_rows",
     "sales_windows_expected", "sales_windows_received", "total_products", "critical_products",
     "safe_products", "dead_stock_products", "total_units_sold", "period_start", "period_end",
@@ -94,11 +94,13 @@ def validate(path: Path):
     if integer(s,"inventory_rows_read",2) < integer(s,"inventory_parent_count",2): raise ValueError("Jumlah SKU inventori lebih kecil dari jumlah parent")
     if integer(s,"inventory_pages_read",2) < 1 or integer(s,"inventory_requests_read",2) < integer(s,"inventory_pages_read",2): raise ValueError("Diagnostik pagination inventori tidak valid")
     if integer(s,"orders_counted",2) < 0 or integer(s,"sales_lines_counted",2) < integer(s,"orders_counted",2): raise ValueError("Diagnostik order/baris penjualan tidak valid")
-    if integer(s,"unmapped_sales_lines",2) != 0 or integer(s,"parent_mapping_conflicts",2) != 0: raise ValueError("Ada masalah pemetaan parent yang belum terselesaikan")
+    if integer(s,"unmapped_sales_lines",2) != 0: raise ValueError("Ada sales line yang tidak terpetakan")
+    if (s.get("parent_mapping_validation") or "").strip() != "PASS_PARENT_IDS_EXIST_IN_INVENTORY": raise ValueError("Validasi bahwa semua parent penjualan ada di inventori belum PASS")
+    if integer(s,"parent_names_from_master",2) + integer(s,"parent_names_fallback",2) != integer(s,"inventory_parent_count",2): raise ValueError("Jumlah sumber nama parent tidak sama dengan jumlah parent inventori")
     if (s.get("workflow_validation_status") or "").strip() != "PASS_INTERNAL_CHECKS": raise ValueError("Pemeriksaan internal workflow belum PASS")
     source = (s.get("source_reconciliation_status") or "").strip()
     if source != "PENDING_EXTERNAL_RECONCILIATION": raise ValueError("Status rekonsiliasi sumber hanya boleh diubah setelah cocok dengan ekspor Jubelio independen")
-    return ["INTERNAL_CSV_VALIDATION=PASS", f"PRODUCT_ROWS={len(products)}", f"STATUS_COUNTS=KRITIS:{counts['KRITIS']},AMAN:{counts['AMAN']},DEAD_STOCK:{counts['DEAD_STOCK']}", f"ORDERS_COUNTED={integer(s,'orders_counted',2)}", f"SALES_LINES_COUNTED={integer(s,'sales_lines_counted',2)}", f"INVENTORY_ROWS={integer(s,'inventory_rows_read',2)}", f"INVENTORY_PAGES={integer(s,'inventory_pages_read',2)}", f"SOURCE_RECONCILIATION={source}", "NOTE=Ini memvalidasi konsistensi internal CSV, bukan kecocokan dengan data sumber API Jubelio."]
+    return ["INTERNAL_CSV_VALIDATION=PASS", f"PRODUCT_ROWS={len(products)}", f"STATUS_COUNTS=KRITIS:{counts['KRITIS']},AMAN:{counts['AMAN']},DEAD_STOCK:{counts['DEAD_STOCK']}", f"ORDERS_COUNTED={integer(s,'orders_counted',2)}", f"SALES_LINES_COUNTED={integer(s,'sales_lines_counted',2)}", f"INVENTORY_ROWS={integer(s,'inventory_rows_read',2)}", f"INVENTORY_PAGES={integer(s,'inventory_pages_read',2)}", f"SOURCE_RECONCILIATION={source}", f"PARENT_NAMES_FROM_MASTER={integer(s,'parent_names_from_master',2)}", f"PARENT_NAMES_FALLBACK={integer(s,'parent_names_fallback',2)}", "NOTE=Ini memvalidasi konsistensi internal CSV, bukan kecocokan dengan data sumber API Jubelio."]
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)

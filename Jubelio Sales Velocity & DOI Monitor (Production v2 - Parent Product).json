@@ -187,7 +187,7 @@
         "jsCode": "// Rolling 30 hari dibagi menjadi window yang overlap 1 detik untuk melindungi batas waktu.\nconst cfg = $('Code - Freeze Rolling 30-Day Window').first().json;\nconst startMs = Date.parse(cfg.window_start_iso);\nconst endMs = Date.parse(cfg.window_end_iso);\nconst chunkMs = Math.max(1, Number(cfg.order_chunk_days ?? 5)) * 24 * 60 * 60 * 1000;\nconst overlapMs = 1000;\nif (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {\n  throw new Error('Rolling window timestamp tidak valid.');\n}\nconst windows = [];\nlet cursor = startMs;\nlet batchIndex = 1;\nwhile (cursor < endMs) {\n  const next = Math.min(cursor + chunkMs, endMs);\n  windows.push({json:{\n    batch_index:batchIndex++,\n    window_start:new Date(cursor).toISOString(),\n    window_end:new Date(next).toISOString()\n  }});\n  if (next >= endMs) break;\n  cursor = Math.max(cursor + 1, next - overlapMs);\n}\nreturn windows;"
       },
       "id": "4884b2ca-6ee0-46fc-a64c-59e25ea3404a",
-      "name": "Code - Generate 5-Day Order Windows",
+      "name": "Code - Generate Daily Order Windows",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
@@ -548,13 +548,7 @@
           ]
         },
         "options": {
-          "timeout": 60000,
-          "batching": {
-            "batch": {
-              "batchSize": 5,
-              "batchInterval": 1000
-            }
-          }
+          "timeout": 60000
         }
       },
       "id": "c0a4f5c3-6d2a-4d7e-9e8f-9b0c1d2e3f4a",
@@ -562,7 +556,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        2176,
+        2400,
         432
       ],
       "retryOnFail": true,
@@ -571,14 +565,14 @@
     },
     {
       "parameters": {
-        "jsCode": "// Detail order langsung diringkas menjadi kuantitas per parent per order.\n// Respons customer/pembayaran/pengiriman dan baris SKU mentah tidak diteruskan ke node berikutnya.\nconst details = $input.all();\nconst stockData = $('Code - Prune & Aggregate Stock').first().json;\nconst stockByParent = stockData.stock_by_parent || {};\nconst itemIdToParent = stockData.item_id_to_parent || {};\nconst orders = [];\nconst seen = new Set();\nlet totalSalesLines = 0;\n\nfor (const item of details) {\n  const d = item.json?.data ?? item.json;\n  const idRaw = d?.salesorder_id ?? d?.id;\n  if (idRaw === undefined || idRaw === null) {\n    throw new Error('Respons detail sales order tidak menyertakan salesorder_id. Laporan tidak ditulis.');\n  }\n  const id = String(idRaw);\n  if (seen.has(id)) throw new Error('Respons detail sales order duplikat untuk ID ' + id);\n  seen.add(id);\n\n  if (!Array.isArray(d.items)) {\n    throw new Error('Detail sales order ' + id + ' tidak memiliki items[]; penjualan tidak boleh dianggap nol.');\n  }\n  if (d.items.length === 0) {\n    throw new Error('Detail sales order ' + id + ' memiliki items[] kosong. Periksa respons API.');\n  }\n\n  const qtyByParent = {};\n  let salesLinesInOrder = 0;\n  let orderQtyTotal = 0;\n\n  for (let index = 0; index < d.items.length; index++) {\n    const li = d.items[index];\n    const rawQty = li.qty_in_base !== undefined && li.qty_in_base !== null ? li.qty_in_base : li.qty;\n    const qty = Number(rawQty);\n    if (rawQty === undefined || rawQty === null || !Number.isFinite(qty) || qty < 0) {\n      throw new Error('Kuantitas item tidak valid pada sales order ' + id + ', baris ' + (index + 1));\n    }\n    if (qty === 0) continue;\n\n    const itemId = li.item_id === undefined || li.item_id === null ? null : String(li.item_id).trim();\n    const groupId = li.item_group_id === undefined || li.item_group_id === null || String(li.item_group_id).trim() === ''\n      ? null : String(li.item_group_id).trim();\n    const mappedParent = itemId ? itemIdToParent[itemId] : null;\n\n    if (groupId && mappedParent && groupId !== mappedParent) {\n      throw new Error('Konflik item_group_id dan item_id mapping pada sales order ' + id + ', item ' + itemId);\n    }\n    const parentId = groupId || mappedParent;\n    if (!parentId) {\n      throw new Error('Item pada sales order ' + id + ' tidak memiliki item_group_id dan item_id mapping inventori.');\n    }\n    if (!Object.prototype.hasOwnProperty.call(stockByParent, String(parentId))) {\n      throw new Error('Parent produk ' + parentId + ' dari sales order ' + id + ' tidak ditemukan dalam inventori tervalidasi.');\n    }\n\n    const key = String(parentId);\n    qtyByParent[key] = (qtyByParent[key] || 0) + qty;\n    salesLinesInOrder++;\n    orderQtyTotal += qty;\n    totalSalesLines++;\n  }\n\n  if (salesLinesInOrder === 0) {\n    throw new Error('Sales order SHIPPED ' + id + ' tidak memiliki kuantitas item positif. Periksa detail API.');\n  }\n\n  orders.push({\n    salesorder_id:id,\n    qty_by_parent:qtyByParent,\n    sales_lines_counted:salesLinesInOrder,\n    total_qty:orderQtyTotal\n  });\n}\n\nif (orders.length !== details.length) {\n  throw new Error('Jumlah detail sales order yang diterima tidak sama dengan jumlah permintaan.');\n}\nreturn [{\n  json:{\n    orders_fetched:orders.length,\n    sales_lines_counted:totalSalesLines,\n    orders\n  }\n}];"
+        "jsCode": "// Detail order langsung diringkas menjadi kuantitas per parent per order.\n// Respons customer/pembayaran/pengiriman dan baris SKU mentah tidak diteruskan ke node berikutnya.\nconst details = $input.all();\nconst stockData = $('Code - Prune & Aggregate Stock').first().json;\nconst stockByParent = stockData.stock_by_parent || {};\nconst itemIdToParent = stockData.item_id_to_parent || {};\nconst orders = [];\nconst seen = new Set();\nlet totalSalesLines = 0;\n\nfor (const item of details) {\n  const d = item.json?.data ?? item.json;\n  const idRaw = d?.salesorder_id ?? d?.id;\n  if (idRaw === undefined || idRaw === null) {\n    throw new Error('Respons detail sales order tidak menyertakan salesorder_id. Laporan tidak ditulis.');\n  }\n  const id = String(idRaw);\n  if (seen.has(id)) throw new Error('Respons detail sales order duplikat untuk ID ' + id);\n  seen.add(id);\n\n  if (!Array.isArray(d.items)) {\n    throw new Error('Detail sales order ' + id + ' tidak memiliki items[]; penjualan tidak boleh dianggap nol.');\n  }\n  if (d.items.length === 0) {\n    throw new Error('Detail sales order ' + id + ' memiliki items[] kosong. Periksa respons API.');\n  }\n\n  const qtyByParent = {};\n  let salesLinesInOrder = 0;\n\n  for (let index = 0; index < d.items.length; index++) {\n    const li = d.items[index];\n    const rawQty = li.qty_in_base !== undefined && li.qty_in_base !== null ? li.qty_in_base : li.qty;\n    const qty = Number(rawQty);\n    if (rawQty === undefined || rawQty === null || !Number.isFinite(qty) || qty < 0) {\n      throw new Error('Kuantitas item tidak valid pada sales order ' + id + ', baris ' + (index + 1));\n    }\n    if (qty === 0) continue;\n\n    const itemId = li.item_id === undefined || li.item_id === null ? null : String(li.item_id).trim();\n    const groupId = li.item_group_id === undefined || li.item_group_id === null || String(li.item_group_id).trim() === ''\n      ? null : String(li.item_group_id).trim();\n    const mappedParent = itemId ? itemIdToParent[itemId] : null;\n\n    if (groupId && mappedParent && groupId !== mappedParent) {\n      throw new Error('Konflik item_group_id dan item_id mapping pada sales order ' + id + ', item ' + itemId);\n    }\n    const parentId = groupId || mappedParent;\n    if (!parentId) {\n      throw new Error('Item pada sales order ' + id + ' tidak memiliki item_group_id dan item_id mapping inventori.');\n    }\n    if (!Object.prototype.hasOwnProperty.call(stockByParent, String(parentId))) {\n      throw new Error('Parent produk ' + parentId + ' dari sales order ' + id + ' tidak ditemukan dalam inventori tervalidasi.');\n    }\n\n    const key = String(parentId);\n    qtyByParent[key] = (qtyByParent[key] || 0) + qty;\n    salesLinesInOrder++;\n    totalSalesLines++;\n  }\n\n  if (salesLinesInOrder === 0) {\n    throw new Error('Sales order SHIPPED ' + id + ' tidak memiliki kuantitas item positif. Periksa detail API.');\n  }\n\n  orders.push({\n    salesorder_id:id,\n    qty_by_parent:qtyByParent,\n    sales_lines_counted:salesLinesInOrder,\n  });\n}\n\nif (orders.length !== details.length) {\n  throw new Error('Jumlah detail sales order yang diterima tidak sama dengan jumlah permintaan.');\n}\nreturn [{\n  json:{\n    orders_fetched:orders.length,\n    sales_lines_counted:totalSalesLines,\n    orders\n  }\n}];"
       },
       "id": "d1b5a6d4-7e3b-4e8f-af90-0c1d2e3f4a5b",
       "name": "Code - Aggregate Shipped Order Details",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        2400,
+        2624,
         432
       ]
     },
@@ -594,6 +588,47 @@
         2176,
         624
       ]
+    },
+    {
+      "id": "b73c1d8e-1f2a-4c3b-9d5e-7a8b9c0d1e2f",
+      "name": "Loop - Detail Batch (5)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2176,
+        432
+      ],
+      "parameters": {
+        "batchSize": 5,
+        "options": {}
+      }
+    },
+    {
+      "id": "c84d2e9f-2a3b-5c4d-8e6f-0a1b2c3d4e5f",
+      "name": "Wait - Detail Rate Limit",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2848,
+        432
+      ],
+      "parameters": {
+        "amount": 1
+      }
+    },
+    {
+      "id": "d95e3f0a-3b4c-6d5e-9f70-1b2c3d4e5f60",
+      "name": "Code - Finalize Window Sales Summaries",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2400,
+        624
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Satukan batch ringkas dan pastikan seluruh order SHIPPED pada window punya detail.\n// Setiap HTTP response detail telah dipadatkan dalam batch kecil (maksimum 5 order).\nconst batches = $input.all().map(i => i.json);\nconst requestedItems = $('Code - Prune Window Orders').all();\nconst requestedIds = requestedItems\n  .filter(i => i.json && i.json.skip_detail !== true)\n  .map(i => String(i.json.salesorder_id));\nconst requestedSet = new Set(requestedIds);\n\nif (requestedSet.size !== requestedIds.length) {\n  throw new Error('Daftar order SHIPPED dari node pruner mengandung salesorder_id duplikat.');\n}\n\nconst orders = [];\nconst seen = new Set();\nlet salesLinesCounted = 0;\n\nfor (const batch of batches) {\n  const batchOrders = Array.isArray(batch.orders) ? batch.orders : [];\n  if (Number(batch.orders_fetched || 0) !== batchOrders.length) {\n    throw new Error('Jumlah hasil detail pada satu batch tidak sesuai dengan orders_fetched.');\n  }\n  for (const order of batchOrders) {\n    const id = String(order.salesorder_id ?? '').trim();\n    if (!id) throw new Error('Hasil detail tidak memiliki salesorder_id.');\n    if (!requestedSet.has(id)) throw new Error('Detail order ' + id + ' tidak ada pada daftar SHIPPED window ini.');\n    if (seen.has(id)) throw new Error('Detail sales order duplikat pada window: ' + id);\n    if (!order.qty_by_parent || typeof order.qty_by_parent !== 'object' || Array.isArray(order.qty_by_parent)) {\n      throw new Error('Ringkasan kuantitas per parent tidak valid pada order ' + id);\n    }\n    seen.add(id);\n    orders.push(order);\n    const lineCount = Number(order.sales_lines_counted);\n    if (!Number.isInteger(lineCount) || lineCount < 1) {\n      throw new Error('sales_lines_counted tidak valid pada order ' + id);\n    }\n    salesLinesCounted += lineCount;\n  }\n}\n\nif (seen.size !== requestedSet.size) {\n  const missing = [...requestedSet].filter(id => !seen.has(id)).slice(0,10);\n  throw new Error('Detail order tidak lengkap: diterima ' + seen.size + ' dari ' + requestedSet.size +\n    '. Contoh ID yang belum memiliki detail: ' + missing.join(', '));\n}\n\nreturn [{json:{\n  orders_fetched:orders.length,\n  sales_lines_counted:salesLinesCounted,\n  orders\n}}];"
+      }
     }
   ],
   "pinData": {},
@@ -647,17 +682,6 @@
         [
           {
             "node": "Code - Generate 5-Day Order Windows",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Code - Generate 5-Day Order Windows": {
-      "main": [
-        [
-          {
-            "node": "Loop - Order Date Windows",
             "type": "main",
             "index": 0
           }
@@ -814,7 +838,7 @@
       "main": [
         [
           {
-            "node": "HTTP Request - Fetch Sales Order Detail",
+            "node": "Loop - Detail Batch (5)",
             "type": "main",
             "index": 0
           }
@@ -843,7 +867,7 @@
       "main": [
         [
           {
-            "node": "Wait - Order Rate Limit",
+            "node": "Wait - Detail Rate Limit",
             "type": "main",
             "index": 0
           }
@@ -860,12 +884,66 @@
           }
         ]
       ]
+    },
+    "Code - Generate Daily Order Windows": {
+      "main": [
+        [
+          {
+            "node": "Loop - Order Date Windows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop - Detail Batch (5)": {
+      "main": [
+        [
+          {
+            "node": "Code - Finalize Window Sales Summaries",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "HTTP Request - Fetch Sales Order Detail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait - Detail Rate Limit": {
+      "main": [
+        [
+          {
+            "node": "Loop - Detail Batch (5)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Finalize Window Sales Summaries": {
+      "main": [
+        [
+          {
+            "node": "Wait - Order Rate Limit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
     }
   },
   "active": false,
   "settings": {
     "executionOrder": "v1",
-    "binaryMode": "separate"
+    "binaryMode": "separate",
+    "saveDataSuccessExecution": "none",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": false
   },
   "versionId": "15c9da30-3a1b-44e8-bb91-98233d8adbf6",
   "meta": {

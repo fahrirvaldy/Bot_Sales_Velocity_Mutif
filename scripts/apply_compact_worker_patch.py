@@ -4,6 +4,7 @@
 The source export is read locally. The existing Jubelio Login node is snapshotted
 and asserted byte-for-byte equivalent in the generated workflow JSON.
 """
+import copy
 import json
 import sys
 from pathlib import Path
@@ -46,6 +47,16 @@ for name in required:
     node(name)
 
 auth_before = json.dumps(node("HTTP Request - Jubelio Login"), sort_keys=True, separators=(",", ":"))
+config_node = node("Set Config")
+config_assignments = config_node["parameters"]["assignments"]["assignments"]
+if not any(item.get("name") == "google_sheet_summary_name" for item in config_assignments):
+    config_assignments.append({
+        "id":"cfg-summary-1",
+        "name":"google_sheet_summary_name",
+        "value":"Execution_Summary",
+        "type":"string",
+    })
+
 
 prepare_inventory_code = r"""
 const login = $('HTTP Request - Jubelio Login').first().json;
@@ -254,7 +265,134 @@ return output;
 """.strip()
 
 
-    "HTTP Request - Fetch Active Stock",
+execution_summary_code = r"""
+// Satu baris ringkasan per eksekusi; rekonsiliasi ulang hasil detail order terhadap total produk.
+const config = $('Code - Freeze Rolling 30-Day Window').first().json;
+const inventory = $('Execute Workflow - Compact Inventory Worker').first().json;
+const daily = $('Execute Workflow - Daily Sales Worker').all().map(item => item.json);
+const products = $('Code - Calculate Velocity & DOI').all().map(item => item.json);
+const expectedWindows = Math.ceil(30 / Number(config.order_chunk_days ?? 1));
+if (daily.length !== expectedWindows) throw new Error('Jumlah daily summary tidak sesuai dengan jumlah window yang diharapkan.');
+if (products.length !== Number(inventory.total_parents)) throw new Error('Jumlah produk hasil kalkulasi tidak cocok dengan jumlah parent inventori.');
+
+const uniqueOrders = new Map();
+let duplicateOrdersAcrossWindows = 0;
+let salesLinesCounted = 0;
+let orderUnits = 0;
+function signature(order) {
+  const lines = Array.isArray(order.lines) ? order.lines : [];
+  const normalized = lines.map(line => ({
+    item_id:line.item_id == null ? null : String(line.item_id).trim(),
+    item_code:line.item_code == null ? null : String(line.item_code).trim().toUpperCase(),
+    item_group_id:line.item_group_id == null ? null : String(line.item_group_id).trim(),
+    qty:Number(line.qty)
+  })).sort((a,b) =>
+    String(a.item_id || '').localeCompare(String(b.item_id || '')) ||
+    String(a.item_code || '').localeCompare(String(b.item_code || '')) ||
+    String(a.item_group_id || '').localeCompare(String(b.item_group_id || '')) ||
+    a.qty - b.qty
+  );
+  return JSON.stringify(normalized);
+}
+for (const window of daily) {
+  for (const order of (window.orders || [])) {
+    const id = String(order.salesorder_id ?? '').trim();
+    if (!id) throw new Error('Daily summary memiliki order tanpa salesorder_id.');
+    const lines = Array.isArray(order.lines) ? order.lines : [];
+    if (!lines.length || Number(order.sales_lines_counted) !== lines.length) throw new Error('Jumlah baris detail tidak sesuai pada order ' + id + '.');
+    const sig = signature(order);
+    if (uniqueOrders.has(id)) {
+      duplicateOrdersAcrossWindows++;
+      if (uniqueOrders.get(id).signature !== sig) throw new Error('Detail order overlap berubah untuk salesorder_id ' + id + '.');
+      continue;
+    }
+    const lineUnits = lines.reduce((sum,line) => {
+      const qty = Number(line.qty);
+      if (!Number.isFinite(qty) || qty <= 0) throw new Error('Kuantitas tidak valid pada order ' + id + '.');
+      return sum + qty;
+    },0);
+    uniqueOrders.set(id,{signature:sig});
+    salesLinesCounted += lines.length;
+    orderUnits += lineUnits;
+  }
+}
+const productUnits = products.reduce((sum,product) => sum + Number(product.total_sold_30d || 0),0);
+if (Math.abs(productUnits - orderUnits) > 1e-8) {
+  throw new Error('Rekonsiliasi gagal: total unit dari detail order berbeda dengan total unit hasil agregasi produk.');
+}
+const critical = products.filter(product => product.status_stok === 'KRITIS').length;
+const safe = products.filter(product => product.status_stok === 'AMAN').length;
+const dead = products.filter(product => product.status_stok === 'DEAD_STOCK').length;
+if (critical + safe + dead !== products.length) throw new Error('Jumlah kategori status tidak sama dengan jumlah produk.');
+if (Number(inventory.total_parents) !== products.length) throw new Error('Jumlah parent inventori dan produk hasil kalkulasi tidak cocok.');
+
+return [{json:{
+  updated_at:config.execution_timestamp + ' WIB',
+  period_start:config.start_date,
+  period_end:config.end_date,
+  products_total:products.length,
+  products_critical:critical,
+  products_safe:safe,
+  products_dead_stock:dead,
+  orders_counted:uniqueOrders.size,
+  sales_lines_counted:salesLinesCounted,
+  inventory_rows_read:Number(inventory.inventory_rows_read || 0),
+  inventory_pages_read:Number(inventory.inventory_pages_read || 0),
+  inventory_requests_read:Number(inventory.inventory_requests_read || 0),
+  inventory_parent_count:Number(inventory.total_parents || 0),
+  duplicate_orders_across_windows:duplicateOrdersAcrossWindows,
+  unmapped_sales_lines:0,
+  parent_mapping_conflicts:0,
+  total_units_sold:productUnits,
+  sales_windows_count:daily.length,
+  reconciliation_status:'PASS'
+}}];
+""".strip()
+
+telegram_format_code = r"""
+const allProducts = $('Code - Calculate Velocity & DOI').all().map(item => item.json);
+const summary = $('Code - Build Execution Summary').first().json;
+const config = $('Code - Freeze Rolling 30-Day Window').first().json;
+const doiThreshold = Number(config.doi_critical_threshold ?? 14);
+const sheetUrl = 'https://docs.google.com/spreadsheets/d/' + config.google_sheet_id;
+function escapeHtml(value) {
+  return String(value ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+const criticalProducts = allProducts.filter(product => product.status_stok === 'KRITIS');
+const top20 = criticalProducts.slice(0,20);
+const lines = [
+  '<b>JUBELIO STOCK ALERT (DOI ≤ ' + doiThreshold + ' Hari)</b>',
+  'Periode: <code>' + escapeHtml(config.start_date) + '</code> s/d <code>' + escapeHtml(config.end_date) + '</code>',
+  'Produk Induk: <b>' + summary.products_total + '</b> (Kritis: <b>' + summary.products_critical + '</b> | Aman: ' + summary.products_safe + ' | Dead Stock: ' + summary.products_dead_stock + ')',
+  'Order SHIPPED dihitung: <b>' + summary.orders_counted + '</b>',
+  'SKU inventori dibaca: <b>' + summary.inventory_rows_read + '</b> dari <b>' + summary.inventory_pages_read + '</b> halaman',
+  'Baris penjualan dihitung: <b>' + summary.sales_lines_counted + '</b>',
+  ''
+];
+if (Number(summary.total_units_sold) === 0) {
+  lines.push('<b>Catatan:</b> Tidak ada unit terjual pada periode tersebut setelah seluruh validasi data lolos.');
+} else if (top20.length === 0) {
+  lines.push('Tidak ada produk induk dalam status kritis.');
+} else {
+  lines.push('<b>Top ' + top20.length + ' Prioritas Restock (DOI Terendah):</b>');
+  top20.forEach((product,index) => {
+    const name = escapeHtml(product.parent_name).slice(0,48);
+    lines.push((index+1) + '. <b>' + name + '</b>\n   DOI: <b>' + product.days_of_inventory + ' hari</b> | Stok: ' + product.active_stock + ' | Velocity: ' + product.sales_velocity_per_day + '/hari (30d: ' + product.total_sold_30d + ')');
+  });
+}
+lines.push('', '<a href="' + sheetUrl + '">Buka Laporan Lengkap di Google Sheets</a>');
+let message = lines.join('\n');
+if (message.length > 4000) message = message.slice(0,3900) + '\n...\n<a href="' + sheetUrl + '">Lihat selengkapnya di Google Sheets</a>';
+return [{json:{
+  total_processed:summary.products_total,
+  total_critical:summary.products_critical,
+  total_units_sold:summary.total_units_sold,
+  telegram_message:message
+}}];
+""".strip()
+
+
+remove_names = {    "HTTP Request - Fetch Active Stock",
     "Code - Prune & Aggregate Stock",
     "Loop - Order Date Windows",
     "HTTP Request - Fetch Sales Orders (Window)",

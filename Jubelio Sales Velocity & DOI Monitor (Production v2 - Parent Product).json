@@ -802,28 +802,6 @@
         ]
       ]
     },
-    "HTTP Request - Fetch Sales Order Detail": {
-      "main": [
-        [
-          {
-            "node": "Code - Aggregate Shipped Order Details",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Code - Aggregate Shipped Order Details": {
-      "main": [
-        [
-          {
-            "node": "Wait - Order Rate Limit",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
     "Code - Empty Order Batch": {
       "main": [
         [

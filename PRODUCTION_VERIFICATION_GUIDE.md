@@ -35,6 +35,10 @@ repository owner's explicit approval. This work branch does not modify main.
   5,000 ms wait).
 - A one-second wait was added before each daily sales worker returns to the parent,
   to avoid immediately bursting the next day's first request.
+- Telegram wording now says "Prioritas Restock (DOI terendah)" so the list is not
+  misrepresented as a pure velocity ranking.
+- The patched parent writes product-level fields to `Velocity_Report` and one
+  execution-level row to a separate `Execution_Summary` tab.
 - An independent source-to-report reconciliation script is provided at
   `scripts/verify_sales_velocity_report.py`.
 
@@ -61,6 +65,21 @@ before sharing.
    `salesorder_id` and `items[]`, including `item_id`, `item_group_id`,
    `qty_in_base`, and `qty` where present.
 4. `Velocity_Report.csv`: a CSV export of the product report tab from Google Sheets.
+5. `Execution_Summary.csv`: a CSV export of the one-row execution summary tab.
+
+The patched parent expects a tab named `Execution_Summary`. Create this tab in the
+target spreadsheet and add these exact headers in row 1 before importing/running the
+patched Parent workflow:
+
+```text
+record_type,updated_at,period_start,period_end,window_days,product_parent_count,critical_count,safe_count,dead_stock_count,orders_counted,sales_lines_counted,inventory_rows_read,inventory_pages_read,inventory_parent_count,duplicate_orders_across_windows,unmapped_sales_lines,parent_mapping_conflicts,total_units_sold
+```
+
+The product tab `Velocity_Report` should have these headers in row 1:
+
+```text
+updated_at,parent_id,parent_name,total_sold_30d,sales_velocity_per_day,active_stock,inventory_item_count,days_of_inventory,status_stok
+```
 
 Do not use a different date window for any of these files. The window must be exactly
 30 x 24 hours. Daily request windows overlap by one second; duplicate order IDs across
@@ -118,11 +137,13 @@ be approved separately; do not alter it as part of technical verification.
 - [ ] New Jubelio credentials have been rotated and are not embedded in JSON.
 - [ ] Parent references the actual imported child workflow IDs in the user's n8n project.
 - [ ] Both child trigger nodes define the input fields expected by their validation Code nodes.
-- [ ] The exact target spreadsheet ID and tab names have been confirmed.
+- [ ] The exact target spreadsheet ID has been confirmed.
+- [ ] `Velocity_Report` and `Execution_Summary` tabs have the required header rows.
 - [ ] One manual run completes without HTTP 429, missing pages, missing details, or mapping errors.
 - [ ] The independent reconciliation script prints `RECONCILIATION PASS`.
 - [ ] Sheet row count equals the complete parent count (currently reported as 1,255).
 - [ ] Telegram summary counts match the reconciled sheet and execution summary.
+- [ ] The report tab contains product-level fields only; global run diagnostics live in `Execution_Summary`.
 - [ ] A second consecutive run is checked for stable counts when source data has not materially changed.
 - [ ] Only then activate the Parent workflow; children stay callable by the Parent and need not be scheduled independently.
 

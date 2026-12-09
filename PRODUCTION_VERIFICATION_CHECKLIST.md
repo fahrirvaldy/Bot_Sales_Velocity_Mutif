@@ -43,6 +43,8 @@ For a validation execution, record:
 
 ## Gate 3 — Internal report checks
 
+Before the first candidate run, make a copy of the target tab and replace its header row with the exact tab-separated header in `REPORT_HEADERS.tsv`. Do not leave the old `parent_mapping_conflicts` header as a substitute for `parent_mapping_validation`.
+
 After importing the updated Parent and running once:
 
 - [ ] Google Sheet contains exactly one first data row with `record_type = EXECUTION_SUMMARY`.

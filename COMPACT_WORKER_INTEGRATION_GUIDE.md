@@ -10,7 +10,7 @@ Branch: `prod/verification-and-report-cleanup`
 
 ## Import and connect
 
-1. Export the current parent workflow from n8n and keep that export private/local. Workflow exports may contain credentials or sensitive configuration.
+1. Export the current Parent workflow from n8n and keep that export private/local. The patcher accepts either the original pre-worker Parent export or the already compact Parent export. Workflow exports may contain credentials or sensitive configuration.
 2. Import the latest two child JSON files from this branch.
 3. The child trigger nodes now declare their required inputs:
    - Inventory: `token` (string), `inventory_page_size` (number).

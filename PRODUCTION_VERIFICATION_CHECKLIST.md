@@ -53,6 +53,7 @@ After importing the updated Parent and running once:
 - [ ] `sales_windows_received = sales_windows_expected`.
 - [ ] `inventory_rows_read >= inventory_parent_count`.
 - [ ] `unmapped_sales_lines = 0` and `parent_mapping_validation = PASS_PARENT_IDS_EXIST_IN_INVENTORY`.
+- [ ] Every product row has `parent_name_source` set to `PARENT_ITEM_MATCH` or `MEMBER_FALLBACK`; review all `MEMBER_FALLBACK` rows.
 - [ ] `parent_names_from_master + parent_names_fallback = inventory_parent_count`; review every fallback name to confirm it is an acceptable product display name.
 - [ ] DOI is sorted ascending; when DOI ties, velocity is sorted descending.
 - [ ] Telegram counts and product counts match the Execution Summary and PRODUCT rows.

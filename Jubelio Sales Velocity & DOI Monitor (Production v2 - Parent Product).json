@@ -304,8 +304,8 @@
       "type": "n8n-nodes-base.wait",
       "typeVersion": 1.1,
       "position": [
-        1984,
-        528
+        2624,
+        432
       ],
       "webhookId": "402f10d9-aa91-4409-8bf2-87bcce8f328f"
     },
@@ -548,7 +548,13 @@
           ]
         },
         "options": {
-          "timeout": 60000
+          "timeout": 60000,
+          "batching": {
+            "batch": {
+              "batchSize": 5,
+              "batchInterval": 1000
+            }
+          }
         }
       },
       "id": "c0a4f5c3-6d2a-4d7e-9e8f-9b0c1d2e3f4a",
@@ -556,7 +562,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        2400,
+        2176,
         432
       ],
       "retryOnFail": true,
@@ -572,7 +578,7 @@
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        2624,
+        2400,
         432
       ]
     },
@@ -588,47 +594,6 @@
         2176,
         624
       ]
-    },
-    {
-      "id": "b73c1d8e-1f2a-4c3b-9d5e-7a8b9c0d1e2f",
-      "name": "Loop - Detail Batch (5)",
-      "type": "n8n-nodes-base.splitInBatches",
-      "typeVersion": 3,
-      "position": [
-        2176,
-        432
-      ],
-      "parameters": {
-        "batchSize": 5,
-        "options": {}
-      }
-    },
-    {
-      "id": "c84d2e9f-2a3b-5c4d-8e6f-0a1b2c3d4e5f",
-      "name": "Wait - Detail Rate Limit",
-      "type": "n8n-nodes-base.wait",
-      "typeVersion": 1.1,
-      "position": [
-        2848,
-        432
-      ],
-      "parameters": {
-        "amount": 1
-      }
-    },
-    {
-      "id": "d95e3f0a-3b4c-6d5e-9f70-1b2c3d4e5f60",
-      "name": "Code - Finalize Window Sales Summaries",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        2400,
-        624
-      ],
-      "parameters": {
-        "mode": "runOnceForAllItems",
-        "jsCode": "// Satukan batch ringkas dan pastikan seluruh order SHIPPED pada window punya detail.\n// Setiap HTTP response detail telah dipadatkan dalam batch kecil (maksimum 5 order).\nconst batches = $input.all().map(i => i.json);\nconst requestedItems = $('Code - Prune Window Orders').all();\nconst requestedIds = requestedItems\n  .filter(i => i.json && i.json.skip_detail !== true)\n  .map(i => String(i.json.salesorder_id));\nconst requestedSet = new Set(requestedIds);\n\nif (requestedSet.size !== requestedIds.length) {\n  throw new Error('Daftar order SHIPPED dari node pruner mengandung salesorder_id duplikat.');\n}\n\nconst orders = [];\nconst seen = new Set();\nlet salesLinesCounted = 0;\n\nfor (const batch of batches) {\n  const batchOrders = Array.isArray(batch.orders) ? batch.orders : [];\n  if (Number(batch.orders_fetched || 0) !== batchOrders.length) {\n    throw new Error('Jumlah hasil detail pada satu batch tidak sesuai dengan orders_fetched.');\n  }\n  for (const order of batchOrders) {\n    const id = String(order.salesorder_id ?? '').trim();\n    if (!id) throw new Error('Hasil detail tidak memiliki salesorder_id.');\n    if (!requestedSet.has(id)) throw new Error('Detail order ' + id + ' tidak ada pada daftar SHIPPED window ini.');\n    if (seen.has(id)) throw new Error('Detail sales order duplikat pada window: ' + id);\n    if (!order.qty_by_parent || typeof order.qty_by_parent !== 'object' || Array.isArray(order.qty_by_parent)) {\n      throw new Error('Ringkasan kuantitas per parent tidak valid pada order ' + id);\n    }\n    seen.add(id);\n    orders.push(order);\n    const lineCount = Number(order.sales_lines_counted);\n    if (!Number.isInteger(lineCount) || lineCount < 1) {\n      throw new Error('sales_lines_counted tidak valid pada order ' + id);\n    }\n    salesLinesCounted += lineCount;\n  }\n}\n\nif (seen.size !== requestedSet.size) {\n  const missing = [...requestedSet].filter(id => !seen.has(id)).slice(0,10);\n  throw new Error('Detail order tidak lengkap: diterima ' + seen.size + ' dari ' + requestedSet.size +\n    '. Contoh ID yang belum memiliki detail: ' + missing.join(', '));\n}\n\nreturn [{json:{\n  orders_fetched:orders.length,\n  sales_lines_counted:salesLinesCounted,\n  orders\n}}];"
-      }
     }
   ],
   "pinData": {},
@@ -838,7 +803,7 @@
       "main": [
         [
           {
-            "node": "Loop - Detail Batch (5)",
+            "node": "HTTP Request - Fetch Sales Order Detail",
             "type": "main",
             "index": 0
           }
@@ -867,7 +832,7 @@
       "main": [
         [
           {
-            "node": "Wait - Detail Rate Limit",
+            "node": "Wait - Order Rate Limit",
             "type": "main",
             "index": 0
           }
@@ -890,46 +855,6 @@
         [
           {
             "node": "Loop - Order Date Windows",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Loop - Detail Batch (5)": {
-      "main": [
-        [
-          {
-            "node": "Code - Finalize Window Sales Summaries",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "HTTP Request - Fetch Sales Order Detail",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Wait - Detail Rate Limit": {
-      "main": [
-        [
-          {
-            "node": "Loop - Detail Batch (5)",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Code - Finalize Window Sales Summaries": {
-      "main": [
-        [
-          {
-            "node": "Wait - Order Rate Limit",
             "type": "main",
             "index": 0
           }

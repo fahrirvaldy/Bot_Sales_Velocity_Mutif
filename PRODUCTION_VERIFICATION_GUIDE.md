@@ -95,7 +95,8 @@ python scripts/verify_sales_velocity_report.py \
   --sales-windows sales_windows.json \
   --sales-details sales_order_details.json \
   --report-csv Velocity_Report.csv \
-  --summary-csv Execution_Summary.csv \\\n  --window-start "YYYY-MM-DDTHH:MM:SS.000+07:00" \
+  --summary-csv Execution_Summary.csv \
+  --window-start "YYYY-MM-DDTHH:MM:SS.000+07:00" \
   --window-end "YYYY-MM-DDTHH:MM:SS.000+07:00" \
   --inventory-page-size 200 \
   --sales-page-size 100 \

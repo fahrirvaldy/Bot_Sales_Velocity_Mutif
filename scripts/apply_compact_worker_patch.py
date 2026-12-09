@@ -427,8 +427,24 @@ summary_builder = {
     "parameters":{"mode":"runOnceForAllItems","jsCode":execution_summary_code},
 }
 
+summary_pass = {
+    "id": "5f607182-4444-4555-8666-777777777777",
+    "name": "Code - Pass Execution Summary",
+    "type": "n8n-nodes-base.code",
+    "typeVersion": 2,
+    "position": [
+        2040,
+        144
+    ],
+    "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "return $('Code - Build Execution Summary').all();"
+    }
+}
+
 workflow["nodes"].extend([
     summary_builder,
+    summary_pass,
     {
         "id":"9a0b1c2d-1234-4abc-8def-123456789abc",
         "name":"Code - Prepare Inventory Worker Input",
@@ -474,7 +490,7 @@ workflow["nodes"].extend([
 clear_summary_node = copy.deepcopy(node("Google Sheets - Clear Old Report"))
 clear_summary_node["id"] = "3d4e5f60-2222-4333-8444-555555555555"
 clear_summary_node["name"] = "Google Sheets - Clear Old Execution Summary"
-clear_summary_node["position"] = [1980,144]
+clear_summary_node["position"] = [1920,144]
 clear_summary_node["parameters"]["sheetName"] = {
     "__rl":True,
     "value":"={{ $('Set Config').first().json.google_sheet_summary_name }}",
@@ -511,7 +527,8 @@ workflow["connections"] = {
     "Google Sheets - Append Batch":{"main":[[{"node":"Wait - Sheet Rate Limit","type":"main","index":0}]]},
     "Wait - Sheet Rate Limit":{"main":[[{"node":"Loop - Sheet Batch (500 Rows)","type":"main","index":0}]]},
     "Code - Build Execution Summary":{"main":[[{"node":"Google Sheets - Clear Old Execution Summary","type":"main","index":0}]]},
-    "Google Sheets - Clear Old Execution Summary":{"main":[[{"node":"Google Sheets - Append Execution Summary","type":"main","index":0}]]},
+    "Google Sheets - Clear Old Execution Summary":{"main":[[{"node":"Code - Pass Execution Summary","type":"main","index":0}]]},
+    "Code - Pass Execution Summary":{"main":[[{"node":"Google Sheets - Append Execution Summary","type":"main","index":0}]]},
     "Google Sheets - Append Execution Summary":{"main":[[{"node":"Code - Format Telegram Alert","type":"main","index":0}]]},
     "Code - Format Telegram Alert":{"main":[[{"node":"Telegram - Send Critical Stock Alert","type":"main","index":0}]]},
 }

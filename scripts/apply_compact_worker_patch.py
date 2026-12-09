@@ -104,7 +104,7 @@ return windows;
 """.strip()
 
 calculate_code = r"""
-// Hitung dari ringkasan parent per order yang dikembalikan daily worker.
+// Hitung velocity dan DOI, dengan validasi silang ID/SKU/group terhadap inventori lengkap.
 const config = $('Code - Freeze Rolling 30-Day Window').first().json;
 const stockData = $('Execute Workflow - Compact Inventory Worker').first().json;
 const dailySummaries = $input.all().map(i => i.json);
@@ -116,34 +116,25 @@ const chunkMs = chunkDays * DAY_MS;
 const expectedWindows = Math.ceil(WINDOW_DAYS / chunkDays);
 const doiThreshold = Number(config.doi_critical_threshold ?? 14);
 
-if (!Number.isInteger(chunkDays) || chunkDays < 1 || chunkDays > 30) {
-  throw new Error('order_chunk_days tidak valid.');
-}
-if (!Number.isFinite(doiThreshold) || doiThreshold <= 0) {
-  throw new Error('doi_critical_threshold harus berupa angka positif.');
-}
-if (!stockData || !stockData.stock_by_parent || Number(stockData.inventory_rows_read || 0) === 0) {
-  throw new Error('Data inventori belum tervalidasi. Google Sheets tidak dibersihkan.');
-}
-if (dailySummaries.length !== expectedWindows) {
-  throw new Error('Ringkasan daily worker tidak lengkap: diterima ' + dailySummaries.length +
-    ' dari ' + expectedWindows + ' window. Google Sheets lama dipertahankan.');
-}
+if (!Number.isInteger(chunkDays) || chunkDays < 1 || chunkDays > 30) throw new Error('order_chunk_days tidak valid.');
+if (!Number.isFinite(doiThreshold) || doiThreshold <= 0) throw new Error('doi_critical_threshold harus berupa angka positif.');
+if (!stockData?.stock_by_parent || Number(stockData.inventory_rows_read || 0) === 0) throw new Error('Data inventori belum tervalidasi. Google Sheets tidak dibersihkan.');
+
+const itemIdToParent = stockData.item_id_to_parent || {};
+const skuToParent = stockData.sku_to_parent || {};
+if (Object.keys(itemIdToParent).length === 0) throw new Error('Mapping item_id inventori kosong.');
+if (Object.keys(skuToParent).length === 0) throw new Error('Mapping item_code inventori kosong.');
+if (dailySummaries.length !== expectedWindows) throw new Error('Ringkasan daily worker tidak lengkap: diterima ' + dailySummaries.length + ' dari ' + expectedWindows + ' window.');
 
 const byIndex = new Map();
 for (const summary of dailySummaries) {
   const index = Number(summary.batch_index);
-  if (!Number.isInteger(index) || index < 1 || index > expectedWindows || byIndex.has(index)) {
-    throw new Error('batch_index harian hilang, duplikat, atau di luar rentang.');
-  }
+  if (!Number.isInteger(index) || index < 1 || index > expectedWindows || byIndex.has(index)) throw new Error('batch_index harian hilang, duplikat, atau di luar rentang.');
   byIndex.set(index, summary);
 }
 const exactStart = Date.parse(config.window_start_iso);
 const exactEnd = Date.parse(config.window_end_iso);
-if (!Number.isFinite(exactStart) || !Number.isFinite(exactEnd) ||
-    exactEnd - exactStart !== WINDOW_DAYS * DAY_MS) {
-  throw new Error('Timestamp rolling window tidak sama dengan 30 x 24 jam.');
-}
+if (!Number.isFinite(exactStart) || !Number.isFinite(exactEnd) || exactEnd - exactStart !== WINDOW_DAYS * DAY_MS) throw new Error('Timestamp rolling window tidak sama dengan 30 x 24 jam.');
 
 for (let i = 1; i <= expectedWindows; i++) {
   const summary = byIndex.get(i);
@@ -155,111 +146,114 @@ for (let i = 1; i <= expectedWindows; i++) {
   const wantedStart = exactStart + (i - 1) * chunkMs;
   const wantedEnd = Math.min(wantedStart + chunkMs, exactEnd);
   const wantedRequestStart = i === 1 ? wantedStart : wantedStart - OVERLAP_MS;
-  if (nominalStart !== wantedStart || nominalEnd !== wantedEnd ||
-      requestStart !== wantedRequestStart || requestEnd !== wantedEnd) {
-    throw new Error('Batas waktu worker ke-' + i + ' tidak sesuai rolling window berurutan.');
-  }
+  if (nominalStart !== wantedStart || nominalEnd !== wantedEnd || requestStart !== wantedRequestStart || requestEnd !== wantedEnd) throw new Error('Batas waktu worker ke-' + i + ' tidak sesuai rolling window berurutan.');
   const orders = Array.isArray(summary.orders) ? summary.orders : [];
-  if (Number(summary.orders_fetched || 0) !== orders.length) {
-    throw new Error('Jumlah order ringkasan tidak sesuai pada window ' + i + '.');
-  }
+  if (Number(summary.orders_fetched || 0) !== orders.length) throw new Error('Jumlah order ringkasan tidak sesuai pada window ' + i + '.');
 }
 
 const parentMap = new Map();
 for (const [id, info] of Object.entries(stockData.stock_by_parent)) {
   const active = Number(info.active_stock);
-  if (!Number.isFinite(active) || active < 0) {
-    throw new Error('Stok parent tidak valid untuk parent_id ' + id);
-  }
-  parentMap.set(String(id), {
-    parent_id:String(id),
-    parent_name:String(info.parent_name || 'Group-' + id),
-    active_stock:active,
-    total_sold_30d:0
-  });
+  if (!Number.isFinite(active) || active < 0) throw new Error('Stok parent tidak valid untuk parent_id ' + id);
+  parentMap.set(String(id), {parent_id:String(id),parent_name:String(info.parent_name || 'Group-' + id),active_stock:active,total_sold_30d:0});
 }
 
 const countedOrders = new Map();
 let duplicateOrdersAcrossWindows = 0;
 let salesLinesCounted = 0;
+let unmappedSalesLines = 0;
+let parentMappingConflicts = 0;
+
+function canonicalOrderSignature(order) {
+  const normalized = (Array.isArray(order.lines) ? order.lines : []).map(line => ({
+    item_id:line.item_id == null ? null : String(line.item_id).trim(),
+    item_code:line.item_code == null ? null : String(line.item_code).trim().toUpperCase(),
+    item_group_id:line.item_group_id == null ? null : String(line.item_group_id).trim(),
+    qty:Number(line.qty)
+  })).sort((a,b) =>
+    String(a.item_id || '').localeCompare(String(b.item_id || '')) ||
+    String(a.item_code || '').localeCompare(String(b.item_code || '')) ||
+    String(a.item_group_id || '').localeCompare(String(b.item_group_id || '')) ||
+    a.qty - b.qty
+  );
+  return JSON.stringify(normalized);
+}
 
 for (let i = 1; i <= expectedWindows; i++) {
-  for (const order of byIndex.get(i).orders) {
+  for (const order of byIndex.get(i).orders || []) {
     const orderId = String(order.salesorder_id ?? '').trim();
     if (!orderId) throw new Error('Ringkasan order tidak memiliki salesorder_id.');
-    const qtyByParent = order.qty_by_parent;
-    if (!qtyByParent || typeof qtyByParent !== 'object' || Array.isArray(qtyByParent)) {
-      throw new Error('qty_by_parent tidak valid pada sales order ' + orderId);
-    }
-    const entries = Object.entries(qtyByParent)
-      .map(([parentId, qty]) => [String(parentId), Number(qty)])
-      .sort((a,b) => a[0].localeCompare(b[0]));
-    const signature = JSON.stringify(entries);
-
+    const lines = Array.isArray(order.lines) ? order.lines : [];
+    if (lines.length === 0 || Number(order.sales_lines_counted) !== lines.length) throw new Error('Jumlah baris ringkasan tidak sesuai pada sales order ' + orderId + '.');
+    const signature = canonicalOrderSignature(order);
     if (countedOrders.has(orderId)) {
       duplicateOrdersAcrossWindows++;
-      if (countedOrders.get(orderId) !== signature) {
-        throw new Error('Isi ringkasan order berubah antar-window untuk salesorder_id ' + orderId);
-      }
+      if (countedOrders.get(orderId) !== signature) throw new Error('Isi detail ringkasan order berubah antar-window untuk salesorder_id ' + orderId);
       continue;
     }
     countedOrders.set(orderId, signature);
 
-    for (const [parentId, qty] of entries) {
-      if (!Number.isFinite(qty) || qty <= 0) {
-        throw new Error('Kuantitas agregat tidak valid untuk order ' + orderId + ', parent ' + parentId);
+    for (const line of lines) {
+      const qty = Number(line.qty);
+      if (!Number.isFinite(qty) || qty <= 0) throw new Error('Kuantitas agregat tidak valid pada order ' + orderId + '.');
+      const itemId = line.item_id == null || String(line.item_id).trim() === '' ? null : String(line.item_id).trim();
+      const sku = line.item_code == null || String(line.item_code).trim() === '' ? null : String(line.item_code).trim().toUpperCase();
+      const groupId = line.item_group_id == null || String(line.item_group_id).trim() === '' ? null : String(line.item_group_id).trim();
+      const mappedByItem = itemId ? itemIdToParent[itemId] : null;
+      const mappedBySku = sku ? skuToParent[sku] : null;
+      if (mappedByItem && mappedBySku && mappedByItem !== mappedBySku) {
+        parentMappingConflicts++;
+        throw new Error('Konflik mapping item_id dan item_code pada order ' + orderId + ', item_id ' + itemId + ', SKU ' + sku + '.');
       }
-      const parent = parentMap.get(parentId);
+      if (groupId && mappedByItem && mappedByItem !== groupId) {
+        parentMappingConflicts++;
+        throw new Error('item_group_id tidak cocok dengan mapping inventori untuk item_id ' + itemId + ' pada order ' + orderId + '.');
+      }
+      if (groupId && mappedBySku && mappedBySku !== groupId) {
+        parentMappingConflicts++;
+        throw new Error('item_group_id tidak cocok dengan mapping inventori untuk SKU ' + sku + ' pada order ' + orderId + '.');
+      }
+      if (!mappedByItem && !mappedBySku && !groupId) {
+        unmappedSalesLines++;
+        throw new Error('Baris penjualan tidak dapat dipetakan ke parent (item_id/item_code/item_group_id kosong) pada order ' + orderId + '.');
+      }
+      const parentId = mappedByItem || mappedBySku || groupId;
+      const parent = parentMap.get(String(parentId));
       if (!parent) {
-        throw new Error('Parent produk ' + parentId + ' dari sales order ' + orderId +
-          ' tidak ditemukan pada inventori tervalidasi. Google Sheets lama dipertahankan.');
+        unmappedSalesLines++;
+        throw new Error('Parent produk ' + parentId + ' dari order ' + orderId + ' tidak ditemukan di inventori lengkap. Laporan lama dipertahankan.');
       }
       parent.total_sold_30d += qty;
+      salesLinesCounted++;
     }
-
-    const lineCount = Number(order.sales_lines_counted ?? entries.length);
-    if (!Number.isInteger(lineCount) || lineCount < entries.length) {
-      throw new Error('sales_lines_counted tidak valid pada sales order ' + orderId);
-    }
-    salesLinesCounted += lineCount;
   }
 }
 
 const output = [];
-for (const p of parentMap.values()) {
-  const exactVelocity = p.total_sold_30d / WINDOW_DAYS;
+for (const product of parentMap.values()) {
+  const exactVelocity = product.total_sold_30d / WINDOW_DAYS;
   const velocity = Number(exactVelocity.toFixed(2));
-  const exactDoi = exactVelocity === 0 ? 999 : p.active_stock / exactVelocity;
+  const exactDoi = exactVelocity === 0 ? 999 : product.active_stock / exactVelocity;
   const doi = exactVelocity === 0 ? 999 : Number(exactDoi.toFixed(2));
   const status = exactVelocity === 0 ? 'DEAD_STOCK' : exactDoi <= doiThreshold ? 'KRITIS' : 'AMAN';
   output.push({json:{
     updated_at:config.execution_timestamp + ' WIB',
-    parent_id:p.parent_id,
-    parent_name:p.parent_name,
-    total_sold_30d:p.total_sold_30d,
+    parent_id:product.parent_id,
+    parent_name:product.parent_name,
+    total_sold_30d:product.total_sold_30d,
     sales_velocity_per_day:velocity,
-    active_stock:p.active_stock,
+    active_stock:product.active_stock,
     days_of_inventory:doi,
-    status_stok:status,
-    orders_counted:countedOrders.size,
-    sales_lines_counted:salesLinesCounted,
-    inventory_rows_read:stockData.inventory_rows_read,
-    inventory_pages_read:stockData.inventory_pages_read,
-    inventory_parent_count:stockData.total_parents,
-    duplicate_orders_across_windows:duplicateOrdersAcrossWindows,
-    unmapped_sales_lines:0,
-    parent_mapping_conflicts:0
+    status_stok:status
   }});
 }
 if (output.length === 0) throw new Error('Tidak ada hasil kalkulasi. Google Sheets lama dipertahankan.');
-output.sort((a,b) =>
-  a.json.days_of_inventory - b.json.days_of_inventory ||
-  b.json.sales_velocity_per_day - a.json.sales_velocity_per_day
-);
+if (unmappedSalesLines > 0 || parentMappingConflicts > 0) throw new Error('Validasi mapping penjualan/inventori gagal.');
+output.sort((a,b) => a.json.days_of_inventory - b.json.days_of_inventory || b.json.sales_velocity_per_day - a.json.sales_velocity_per_day);
 return output;
 """.strip()
 
-remove_names = {
+
     "HTTP Request - Fetch Active Stock",
     "Code - Prune & Aggregate Stock",
     "Loop - Order Date Windows",

@@ -55,6 +55,16 @@ if re.search(r'"password"\s*:\s*"(?!\{\{)[^"]+"', auth_body, flags=re.IGNORECASE
         "patcher menghentikan proses agar rahasia tidak diteruskan ke file output."
     )
 
+config_node = node("Set Config")
+config_assignments = config_node.get("parameters", {}).get("assignments", {}).get("assignments", [])
+if not any(a.get("name") == "google_summary_sheet_name" for a in config_assignments):
+    config_assignments.append({
+        "id":"cfg-10",
+        "name":"google_summary_sheet_name",
+        "value":"Execution_Summary",
+        "type":"string",
+    })
+
 auth_before = json.dumps(auth_node, sort_keys=True, separators=(",", ":"))
 
 prepare_inventory_code = r"""
@@ -243,22 +253,16 @@ for (const p of parentMap.values()) {
   const doi = exactVelocity === 0 ? 999 : Number(exactDoi.toFixed(2));
   const status = exactVelocity === 0 ? 'DEAD_STOCK' : exactDoi <= doiThreshold ? 'KRITIS' : 'AMAN';
   output.push({json:{
+    record_type:'PRODUCT',
     updated_at:config.execution_timestamp + ' WIB',
     parent_id:p.parent_id,
     parent_name:p.parent_name,
     total_sold_30d:p.total_sold_30d,
     sales_velocity_per_day:velocity,
     active_stock:p.active_stock,
+    inventory_item_count:Number(stockData.stock_by_parent[p.parent_id]?.inventory_item_count || 0),
     days_of_inventory:doi,
-    status_stok:status,
-    orders_counted:countedOrders.size,
-    sales_lines_counted:salesLinesCounted,
-    inventory_rows_read:stockData.inventory_rows_read,
-    inventory_pages_read:stockData.inventory_pages_read,
-    inventory_parent_count:stockData.total_parents,
-    duplicate_orders_across_windows:duplicateOrdersAcrossWindows,
-    unmapped_sales_lines:0,
-    parent_mapping_conflicts:0
+    status_stok:status
   }});
 }
 if (output.length === 0) throw new Error('Tidak ada hasil kalkulasi. Google Sheets lama dipertahankan.');
@@ -266,6 +270,27 @@ output.sort((a,b) =>
   a.json.days_of_inventory - b.json.days_of_inventory ||
   b.json.sales_velocity_per_day - a.json.sales_velocity_per_day
 );
+const totalUnitsSold = [...parentMap.values()].reduce((sum,p) => sum + p.total_sold_30d, 0);
+output.push({json:{
+  record_type:'EXECUTION_SUMMARY',
+  updated_at:config.execution_timestamp + ' WIB',
+  period_start:config.window_start_iso,
+  period_end:config.window_end_iso,
+  window_days:WINDOW_DAYS,
+  product_parent_count:output.length,
+  critical_count:output.filter(i => i.json.status_stok === 'KRITIS').length,
+  safe_count:output.filter(i => i.json.status_stok === 'AMAN').length,
+  dead_stock_count:output.filter(i => i.json.status_stok === 'DEAD_STOCK').length,
+  orders_counted:countedOrders.size,
+  sales_lines_counted:salesLinesCounted,
+  inventory_rows_read:stockData.inventory_rows_read,
+  inventory_pages_read:stockData.inventory_pages_read,
+  inventory_parent_count:stockData.total_parents,
+  duplicate_orders_across_windows:duplicateOrdersAcrossWindows,
+  unmapped_sales_lines:0,
+  parent_mapping_conflicts:0,
+  total_units_sold:totalUnitsSold
+}});
 return output;
 """.strip()
 
@@ -288,20 +313,51 @@ generator["name"] = "Code - Generate Daily Order Windows"
 generator["parameters"] = {"mode":"runOnceForAllItems","jsCode":daily_generator_code}
 generator["position"] = [1104,208]
 
+pass_rows = node("Code - Pass Rows to Sheet Batch")
+pass_rows["parameters"] = {
+    "mode":"runOnceForAllItems",
+    "jsCode": """
+const items = $('Code - Calculate Velocity & DOI').all()
+  .filter(item => item.json?.record_type === 'PRODUCT');
+return items.map(item => {
+  const {record_type, ...row} = item.json;
+  return {json:row};
+});
+""".strip()
+}
+
 calculator = node("Code - Calculate Velocity & DOI")
 calculator["parameters"] = {"mode":"runOnceForAllItems","jsCode":calculate_code}
 calculator["position"] = [1600,144]
 
 telegram_formatter = node("Code - Format Telegram Alert")
 telegram_code = telegram_formatter.get("parameters", {}).get("jsCode", "")
+telegram_code = telegram_code.replace(
+    "const allProducts = $input.all().map(i => i.json);",
+    """const calcRows = $('Code - Calculate Velocity & DOI').all().map(i => i.json);
+const allProducts = calcRows.filter(p => p.record_type === 'PRODUCT');
+const runSummary = calcRows.find(p => p.record_type === 'EXECUTION_SUMMARY') || {};
+"""
+)
+telegram_code = telegram_code.replace("const first = allProducts[0] || {};", "")
+for old, new in [
+    ("first.orders_counted", "runSummary.orders_counted"),
+    ("first.inventory_rows_read", "runSummary.inventory_rows_read"),
+    ("first.inventory_pages_read", "runSummary.inventory_pages_read"),
+    ("first.sales_lines_counted", "runSummary.sales_lines_counted"),
+]:
+    telegram_code = telegram_code.replace(old, new)
 old_label = "<b>Top ${top20.length} Paling Cepat Habis:</b>"
 new_label = "<b>Top ${top20.length} Prioritas Restock (DOI terendah):</b>"
 if old_label not in telegram_code:
     fail("Label lama daftar prioritas Telegram tidak ditemukan; format tidak diubah.")
-telegram_formatter["parameters"]["jsCode"] = telegram_code.replace(
+telegram_code = telegram_code.replace(
     old_label,
-    new_label + "\n<i>Diurutkan dari DOI terendah, bukan velocity tertinggi.</i>"
+    new_label + "\\n<i>Diurutkan dari DOI terendah, bukan velocity tertinggi.</i>"
 )
+if "runSummary.orders_counted" not in telegram_code:
+    fail("Telegram formatter tidak berhasil dipindahkan ke execution summary.")
+telegram_formatter["parameters"]["jsCode"] = telegram_code
 
 workflow["nodes"].extend([
     {
@@ -346,6 +402,40 @@ workflow["nodes"].extend([
     },
 ])
 
+summary_builder_code = """
+const rows = $('Code - Calculate Velocity & DOI').all().map(i => i.json);
+const summary = rows.find(item => item.record_type === 'EXECUTION_SUMMARY');
+if (!summary) throw new Error('Execution summary tidak ditemukan; laporan tidak boleh ditandai selesai.');
+return [{json:summary}];
+""".strip()
+workflow["nodes"].append({
+    "id":"a1b2c3d4-5555-4666-8777-aaaaaaaaaaaa",
+    "name":"Code - Build Execution Summary",
+    "type":"n8n-nodes-base.code",
+    "typeVersion":2,
+    "position":[2800,128],
+    "parameters":{"mode":"runOnceForAllItems","jsCode":summary_builder_code},
+})
+clear_summary = json.loads(json.dumps(node("Google Sheets - Clear Old Report")))
+clear_summary["id"] = "a1b2c3d4-5555-4666-8777-bbbbbbbbbbbb"
+clear_summary["name"] = "Google Sheets - Clear Old Execution Summary"
+clear_summary["position"] = [3024,128]
+clear_summary["parameters"]["sheetName"] = {
+    "__rl":True,
+    "value":"={{ $('Set Config').first().json.google_summary_sheet_name }}",
+    "mode":"name",
+}
+append_summary = json.loads(json.dumps(node("Google Sheets - Append Batch")))
+append_summary["id"] = "a1b2c3d4-5555-4666-8777-cccccccccccc"
+append_summary["name"] = "Google Sheets - Append Execution Summary"
+append_summary["position"] = [3248,128]
+append_summary["parameters"]["sheetName"] = {
+    "__rl":True,
+    "value":"={{ $('Set Config').first().json.google_summary_sheet_name }}",
+    "mode":"name",
+}
+workflow["nodes"].extend([clear_summary, append_summary])
+
 workflow["connections"] = {
     "Schedule Trigger":{"main":[[{"node":"Set Config","type":"main","index":0}]]},
     "Set Config":{"main":[[{"node":"Code - Freeze Rolling 30-Day Window","type":"main","index":0}]]},
@@ -359,13 +449,22 @@ workflow["connections"] = {
     "Google Sheets - Clear Old Report":{"main":[[{"node":"Code - Pass Rows to Sheet Batch","type":"main","index":0}]]},
     "Code - Pass Rows to Sheet Batch":{"main":[[{"node":"Loop - Sheet Batch (500 Rows)","type":"main","index":0}]]},
     "Loop - Sheet Batch (500 Rows)":{"main":[
-        [{"node":"Code - Format Telegram Alert","type":"main","index":0}],
+        [{"node":"Code - Build Execution Summary","type":"main","index":0}],
         [{"node":"Google Sheets - Append Batch","type":"main","index":0}],
     ]},
     "Google Sheets - Append Batch":{"main":[[{"node":"Wait - Sheet Rate Limit","type":"main","index":0}]]},
     "Wait - Sheet Rate Limit":{"main":[[{"node":"Loop - Sheet Batch (500 Rows)","type":"main","index":0}]]},
+    "Code - Build Execution Summary":{"main":[[{"node":"Google Sheets - Clear Old Execution Summary","type":"main","index":0}]]},
+    "Google Sheets - Clear Old Execution Summary":{"main":[[{"node":"Google Sheets - Append Execution Summary","type":"main","index":0}]]},
+    "Google Sheets - Append Execution Summary":{"main":[[{"node":"Code - Format Telegram Alert","type":"main","index":0}]]},
     "Code - Format Telegram Alert":{"main":[[{"node":"Telegram - Send Critical Stock Alert","type":"main","index":0}]]},
 }
+
+for summary_node_name in ["Google Sheets - Clear Old Execution Summary", "Google Sheets - Append Execution Summary"]:
+    summary_node = node(summary_node_name)
+    summary_node["retryOnFail"] = True
+    summary_node["maxTries"] = 3
+    summary_node["waitBetweenTries"] = 5000
 
 workflow["active"] = False
 workflow.setdefault("settings", {}).update({

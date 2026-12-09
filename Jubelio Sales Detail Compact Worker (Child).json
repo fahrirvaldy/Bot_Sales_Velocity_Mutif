@@ -91,12 +91,15 @@
               "completeExpression": "={{ !$response.body.data || $response.body.data.length < 100 }}",
               "limitPagesFetched": true,
               "maxRequests": 100,
-              "requestInterval": 700
+              "requestInterval": 1500
             }
           },
           "timeout": 60000
         }
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "id": "4d5e6f70-4444-4ddd-8eee-444444444444",
@@ -175,12 +178,15 @@
           "timeout": 60000,
           "batching": {
             "batch": {
-              "batchSize": 5,
-              "batchInterval": 1000
+              "batchSize": 3,
+              "batchInterval": 1500
             }
           }
         }
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "id": "708192a3-7777-4000-8111-777777777777",
@@ -209,6 +215,20 @@
         "mode": "runOnceForAllItems",
         "jsCode": "const cfg = $('Code - Validate Worker Input').first().json;\nconst page = $('Code - Validate & Filter Shipped Orders').first().json;\nreturn [{json:{\n  batch_index:cfg.batch_index,\n  window_start:cfg.window_start,\n  window_end:cfg.window_end,\n  nominal_window_start:cfg.nominal_window_start,\n  nominal_window_end:cfg.nominal_window_end,\n  api_total_count:Number(page.api_total_count || 0),\n  orders_fetched:0,\n  sales_lines_counted:0,\n  orders:[]\n}}];"
       }
+    },
+    {
+      "id": "92a3b4c5-9999-4222-8333-999999999999",
+      "name": "Wait - Between Daily Windows",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1680,
+        240
+      ],
+      "parameters": {
+        "amount": 1
+      },
+      "webhookId": "92a3b4c5-9999-4222-8333-999999999998"
     }
   ],
   "connections": {
@@ -279,6 +299,28 @@
         [
           {
             "node": "Code - Aggregate Parent Quantities",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Aggregate Parent Quantities": {
+      "main": [
+        [
+          {
+            "node": "Wait - Between Daily Windows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Empty Daily Summary": {
+      "main": [
+        [
+          {
+            "node": "Wait - Between Daily Windows",
             "type": "main",
             "index": 0
           }

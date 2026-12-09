@@ -184,7 +184,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Rolling 30 hari dibagi menjadi window yang overlap 1 detik untuk melindungi batas waktu.\nconst cfg = $('Code - Freeze Rolling 30-Day Window').first().json;\nconst startMs = Date.parse(cfg.window_start_iso);\nconst endMs = Date.parse(cfg.window_end_iso);\nconst chunkMs = Math.max(1, Number(cfg.order_chunk_days ?? 5)) * 24 * 60 * 60 * 1000;\nconst overlapMs = 1000;\nif (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {\n  throw new Error('Rolling window timestamp tidak valid.');\n}\nconst windows = [];\nlet cursor = startMs;\nlet batchIndex = 1;\nwhile (cursor < endMs) {\n  const next = Math.min(cursor + chunkMs, endMs);\n  windows.push({json:{\n    batch_index:batchIndex++,\n    window_start:new Date(cursor).toISOString(),\n    window_end:new Date(next).toISOString()\n  }});\n  if (next >= endMs) break;\n  cursor = Math.max(cursor + 1, next - overlapMs);\n}\nreturn windows;"
+        "jsCode": "// Rolling 30 hari dibagi menjadi window harian dengan overlap 1 detik untuk melindungi batas waktu.\nconst cfg = $('Code - Freeze Rolling 30-Day Window').first().json;\nconst startMs = Date.parse(cfg.window_start_iso);\nconst endMs = Date.parse(cfg.window_end_iso);\nconst chunkMs = Math.max(1, Number(cfg.order_chunk_days ?? 5)) * 24 * 60 * 60 * 1000;\nconst overlapMs = 1000;\nif (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {\n  throw new Error('Rolling window timestamp tidak valid.');\n}\nconst windows = [];\nlet cursor = startMs;\nlet batchIndex = 1;\nwhile (cursor < endMs) {\n  const next = Math.min(cursor + chunkMs, endMs);\n  windows.push({json:{\n    batch_index:batchIndex++,\n    window_start:new Date(cursor).toISOString(),\n    window_end:new Date(next).toISOString()\n  }});\n  if (next >= endMs) break;\n  cursor = Math.max(cursor + 1, next - overlapMs);\n}\nreturn windows;"
       },
       "id": "4884b2ca-6ee0-46fc-a64c-59e25ea3404a",
       "name": "Code - Generate Daily Order Windows",
@@ -681,7 +681,7 @@
       "main": [
         [
           {
-            "node": "Code - Generate 5-Day Order Windows",
+            "node": "Code - Generate Daily Order Windows",
             "type": "main",
             "index": 0
           }

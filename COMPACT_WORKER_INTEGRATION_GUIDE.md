@@ -1,21 +1,53 @@
 # Compact Worker Integration Guide
 
-Branch: `arch/compact-daily-sales-aggregation`
+Branch: `hardening/production-readiness-2026-12-09`
 
-## Added child workflows
+## Components
 
-- `Jubelio Inventory Compact Worker (Child).json`: fetches inventory pages, checks pagination completeness and duplicate IDs, aggregates available stock across all warehouses, and returns stock totals by parent product.
-- `Jubelio Sales Detail Compact Worker (Child).json`: processes one daily sales window, validates sales pagination against `totalCount`, filters `internal_status = SHIPPED`, fetches order details in batches of five with a one-second interval, and returns parent quantities by order.
-- `scripts/apply_compact_worker_patch.py`: locally patches the parent workflow export. It preserves the existing `HTTP Request - Jubelio Login` node and refuses to write output if that node changes.
+- `Jubelio Sales Velocity & DOI Monitor (Production v2 - Parent Product).json`: stable parent source export. The patcher generates a separate compact parent file locally; this committed source file is not overwritten.
+- `Jubelio Inventory Compact Worker (Child).json`: fetches all inventory pages, validates pagination, aggregates stock from all warehouses, and returns both stock-by-parent and item/SKU-to-parent lookup maps.
+- `Jubelio Sales Detail Compact Worker (Child).json`: handles one date window, validates sales pagination against `totalCount`, filters `internal_status = SHIPPED`, fetches details, and returns compact line keys (`item_id`, `item_code`, `item_group_id`, `qty`) per order. The parent uses the inventory lookup maps to validate mapping before calculating velocity.
+- `scripts/apply_compact_worker_patch.py`: patches a local parent export. It asserts that the existing Jubelio login node is unchanged.
+
+## Worker trigger inputs
+
+The trigger node in each Worker must use **Define using fields below**.
+
+Inventory Worker fields:
+
+| Name | Type |
+|---|---|
+| `token` | String |
+| `inventory_page_size` | Number |
+
+Sales Detail Worker fields:
+
+| Name | Type |
+|---|---|
+| `token` | String |
+| `batch_index` | Number |
+| `window_start` | String |
+| `window_end` | String |
+| `nominal_window_start` | String |
+| `nominal_window_end` | String |
+
+The workers do not perform a Jubelio login. Parent passes the access token and date/page parameters. Do not paste credentials or a token into a Worker manually.
+
+## Rate-control settings in this branch
+
+- Inventory pagination interval: 500 ms; HTTP retry: 3 attempts with 10-second wait.
+- Sales list pagination interval: 1,500 ms; HTTP retry: 3 attempts with 10-second wait.
+- Sales detail batching: 2 requests per batch, 2,000 ms between batches; HTTP retry: 3 attempts with 10-second wait.
+
+These are conservative starting settings after the reported HTTP 429 error. A 429 can still occur if the company account is under load or if other workflows/apps are calling the API. If 429 continues, stop repeated manual executions and review the exact failing HTTP node and timestamps before changing the rate again.
 
 ## Apply locally
 
 1. Download/clone this branch.
-2. Export the existing parent workflow from n8n. Keep that export local; it contains the current login node.
-3. Import the two child workflows into the same n8n Cloud workspace:
-   - `Jubelio Inventory Compact Worker (Child).json`
-   - `Jubelio Sales Detail Compact Worker (Child).json`
-4. Run the local patch script against your downloaded parent export:
+2. Export the current Parent workflow from n8n. Keep the export on your own computer because it contains the current login configuration.
+3. Import both child Worker JSON files into the same n8n workspace/project as Parent.
+4. Open each Worker's `When Executed by Another Workflow` node and configure the fields listed above. Save both Workers.
+5. Run the local patcher against the local Parent export:
 
 ```bash
 python scripts/apply_compact_worker_patch.py \
@@ -23,45 +55,59 @@ python scripts/apply_compact_worker_patch.py \
   "Jubelio Sales Velocity & DOI Monitor (Compact Workers).json"
 ```
 
-5. Import `Jubelio Sales Velocity & DOI Monitor (Compact Workers).json` into n8n.
-6. Open the two Execute Workflow nodes. Confirm/select the imported child workflows by name:
-   - `Jubelio Inventory Compact Worker`
-   - `Jubelio Sales Detail Compact Worker`
+6. Import the generated `Jubelio Sales Velocity & DOI Monitor (Compact Workers).json` as a new workflow.
+7. In both Parent `Execute Workflow` nodes, select the imported Worker using the n8n workflow picker. Do not rely on the example workflow IDs embedded in the JSON; import may assign different IDs.
+8. Confirm the Parent's Jubelio login node remains unchanged. Do not copy credentials into either Worker.
 
-   n8n may assign new internal workflow IDs on import. If the stored ID does not resolve, select the matching workflow in the node dropdown. Do not modify the login node.
-7. Keep all three workflows inactive until the first manual execution completes and passes the checks below. Activate only the parent after successful validation.
+## Google Sheets layout required by the generated Parent
 
-## Parent flow after patch
+The Parent writes product-level rows to the configured `Velocity_Report` tab and writes one run-level summary row to a separate tab named `Execution_Summary`.
+
+Create the `Execution_Summary` tab in the target spreadsheet before testing. Its first row must contain these headers in this exact order:
+
+```text
+updated_at,period_start,period_end,products_total,products_critical,products_safe,products_dead_stock,orders_counted,sales_lines_counted,inventory_rows_read,inventory_pages_read,inventory_requests_read,inventory_parent_count,duplicate_orders_across_windows,unmapped_sales_lines,parent_mapping_conflicts,total_units_sold,sales_windows_count,reconciliation_status
+```
+
+The `Velocity_Report` tab should contain these product-level headers:
+
+```text
+updated_at,parent_id,parent_name,total_sold_30d,sales_velocity_per_day,active_stock,days_of_inventory,status_stok
+```
+
+Back up the current sheet before changing its header row. Remove old run-level columns from `Velocity_Report`; those fields now belong in `Execution_Summary`. The generated workflow clears data rows but retains each tab's header row.
+
+## Test in a staging spreadsheet first
+
+1. Make a copy of the production spreadsheet.
+2. Use the copy's spreadsheet ID in Parent `Set Config` during validation.
+3. Confirm the two Execute Workflow nodes select the correct imported workers.
+4. Keep Parent inactive until the manual test is ready. Do not activate either Worker as a scheduled workflow.
+5. Execute Parent once. Check that the report contains one row per inventory parent and the summary tab contains exactly one row.
+6. Confirm the internal summary reports `reconciliation_status = PASS`. This means internal order-to-product unit totals reconciled; it does not by itself prove source-system correctness.
+7. Complete the external Jubelio sample checks in `PRODUCTION_READINESS_CHECKLIST.md` before moving the production spreadsheet ID back into Set Config.
+
+## Flow
 
 ```
 Schedule Trigger
   -> Set Config
   -> Freeze exact rolling 30-day window
   -> Existing Jubelio Login node (unchanged)
-  -> Inventory worker (once)
+  -> Inventory Worker (once)
   -> Generate daily sales windows (30 by default)
-  -> Sales detail worker (once per window; wait for each child)
+  -> Sales Detail Worker (once per window, sequentially)
+  -> Validate item/SKU/group mapping against inventory
   -> Calculate Velocity & DOI
-  -> Existing Google Sheets and Telegram reporting
+  -> Clear/write Velocity_Report in 500-row batches
+  -> Build/clear/write one Execution_Summary row
+  -> Telegram notification
 ```
 
-## What is retained versus discarded
+## Important limitations
 
-- Raw inventory pages remain inside the inventory worker execution; the parent receives only stock-by-parent totals and inventory diagnostics.
-- Raw sales detail API responses remain inside one daily worker execution; the parent receives order IDs and parent-level quantity totals.
-- Successful execution data is not saved by the parent or workers; failed execution data is retained for diagnostics.
-- Inventory still covers every page and every warehouse. Pagination is rejected if completeness cannot be proven.
-- Sales list pages are all validated using `totalCount`; only SHIPPED orders proceed to detail requests.
-- Quantity prefers `qty_in_base` and falls back to `qty`.
-- The date generator covers exactly 30 x 24 hours. Request windows overlap by one second; the parent validates the nominal windows and deduplicates order IDs to prevent double counting.
-- The parent keeps the existing reporting nodes and current sheet configuration. Verify the target Google Sheet ID in `Set Config` before running; no sheet ID is silently changed.
-
-## Validation before activation
-
-- Verify the two Execute Workflow references point to the imported workers.
-- Manually execute the parent once and confirm that it receives all expected daily summaries (30 when `order_chunk_days = 1`).
-- Confirm the worker logs show complete inventory pagination, complete sales `totalCount`, and no missing order details.
-- Confirm `orders_counted`, `duplicate_orders_across_windows`, and the per-parent totals are plausible.
-- Verify the report only clears/writes the existing Google Sheet after the final calculation passes validation.
-
-The code-level tests in this repository are synthetic checks, not a live execution against the user's n8n Cloud workspace or Jubelio data. The API YAML does not document a sales `page_size` maximum; the worker keeps the already-used value of 100 and checks the returned `totalCount`.
+- Successful execution data is not saved by the parent or workers; failed execution data is retained. Export execution evidence before clearing any manual test data.
+- Inventory pagination has no documented `totalCount` in the API YAML. The worker therefore requires full pages until a final partial/empty page is observed and stops at its configured page bound.
+- Sales list pagination is checked using `totalCount`; it still uses the existing page size of 100.
+- The one-second overlap at daily window boundaries is deduplicated by order ID. Duplicate order detail signatures must match; otherwise the calculation fails.
+- Synthetic tests are not a live test of this n8n Cloud workspace, Jubelio account, or Google Sheet.

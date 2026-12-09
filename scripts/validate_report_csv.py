@@ -50,6 +50,7 @@ def validate(path: Path):
         rows = list(reader)
     summaries = [r for r in rows if (r.get("record_type") or "").strip() == "EXECUTION_SUMMARY"]
     products = [r for r in rows if (r.get("record_type") or "").strip() == "PRODUCT"]
+    if len(summaries) + len(products) != len(rows): raise ValueError("Ada baris dengan record_type kosong atau tidak dikenal")
     if len(summaries) != 1: raise ValueError(f"Harus tepat satu EXECUTION_SUMMARY; ditemukan {len(summaries)}")
     if not products: raise ValueError("Tidak ada baris PRODUCT")
     if (rows[0].get("record_type") or "").strip() != "EXECUTION_SUMMARY": raise ValueError("EXECUTION_SUMMARY harus menjadi baris data pertama")

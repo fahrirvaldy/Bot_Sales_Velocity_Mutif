@@ -204,10 +204,10 @@ def audit_sales_windows(path: str, start: datetime, end: datetime,
                 ids_in_window.add(oid)
                 status = str(order.get("internal_status") or "").strip().upper()
                 if oid in orders_by_id:
-                    duplicate_count += 1
-                    old_status = orders_by_id[oid]
-                    if old_status != status:
+                    if orders_by_id[oid] != status:
                         fail(f"status order {oid} berubah antar-window.")
+                    if status == "SHIPPED":
+                        duplicate_count += 1
                 else:
                     orders_by_id[oid] = status
                 if status == "SHIPPED":
@@ -331,6 +331,10 @@ def audit_report(path: str, parents, sold, sales_lines, order_count,
             got = as_decimal(row[field], f"{pid}.{field}")
             if got != wanted:
                 fail(f"{pid}.{field}: report={got}, hasil hitung ulang={wanted}.")
+        if "inventory_item_count" in row:
+            got_items = as_decimal(row["inventory_item_count"], f"{pid}.inventory_item_count")
+            if got_items != Decimal(inv["inventory_item_count"]):
+                fail(f"{pid}.inventory_item_count: report={got_items}, hasil hitung ulang={inv['inventory_item_count']}.")
         if str(row.get("status_stok") or "").strip().upper() != status:
             fail(f"{pid}.status_stok: report={row.get('status_stok')}, ekspektasi={status}.")
 
@@ -352,6 +356,46 @@ def audit_report(path: str, parents, sold, sales_lines, order_count,
         "report_rows": len(rows),
         "status_counts": dict(expected_status_counts),
     }
+
+
+
+
+def audit_summary_csv(path: str, start: datetime, end: datetime, report_metrics: dict,
+                      sold: dict, sales_lines: int, orders_counted: int,
+                      inventory_metrics: dict, duplicate_count: int):
+    rows = read_report_csv(path)
+    if len(rows) != 1:
+        fail(f"Execution_Summary harus berisi tepat satu baris data; ditemukan {len(rows)}.")
+    row = rows[0]
+    expected = {
+        "window_days": 30,
+        "product_parent_count": report_metrics["report_rows"],
+        "critical_count": report_metrics["status_counts"].get("KRITIS", 0),
+        "safe_count": report_metrics["status_counts"].get("AMAN", 0),
+        "dead_stock_count": report_metrics["status_counts"].get("DEAD_STOCK", 0),
+        "orders_counted": orders_counted,
+        "sales_lines_counted": sales_lines,
+        "inventory_rows_read": inventory_metrics["inventory_rows_read"],
+        "inventory_pages_read": inventory_metrics["inventory_pages_read"],
+        "inventory_parent_count": inventory_metrics["inventory_parent_count"],
+        "duplicate_orders_across_windows": duplicate_count,
+        "unmapped_sales_lines": 0,
+        "parent_mapping_conflicts": 0,
+        "total_units_sold": sum(sold.values(), Decimal("0")),
+    }
+    for field, wanted in expected.items():
+        if field not in row:
+            fail(f"kolom {field} tidak tersedia pada Execution_Summary.")
+        got = as_decimal(row[field], f"Execution_Summary.{field}")
+        if got != Decimal(str(wanted)):
+            fail(f"Execution_Summary.{field}: report={got}, hasil hitung ulang={wanted}.")
+    if "period_start" not in row or "period_end" not in row:
+        fail("Execution_Summary harus memiliki period_start dan period_end.")
+    if parse_dt(row["period_start"], "Execution_Summary.period_start") != start:
+        fail("Execution_Summary.period_start berbeda dari rentang sumber.")
+    if parse_dt(row["period_end"], "Execution_Summary.period_end") != end:
+        fail("Execution_Summary.period_end berbeda dari rentang sumber.")
+    return {"execution_summary_rows": len(rows), "summary_status": "PASS"}
 
 
 def self_test():
@@ -402,6 +446,7 @@ def main():
     parser.add_argument("--sales-windows")
     parser.add_argument("--sales-details")
     parser.add_argument("--report-csv")
+    parser.add_argument("--summary-csv")
     parser.add_argument("--window-start")
     parser.add_argument("--window-end")
     parser.add_argument("--inventory-page-size", type=int, default=200)
@@ -414,7 +459,7 @@ def main():
         self_test()
         return 0
     required = [args.inventory_pages, args.sales_windows, args.sales_details,
-                args.report_csv, args.window_start, args.window_end]
+                args.report_csv, args.summary_csv, args.window_start, args.window_end]
     if any(v is None for v in required):
         parser.error("Berikan semua file sumber, report CSV, dan window-start/window-end, atau gunakan --self-test.")
     try:
@@ -429,13 +474,17 @@ def main():
             args.report_csv, parents, sold, sales_lines, orders_counted,
             inventory_metrics, duplicates, args.doi_threshold
         )
+        summary_metrics = audit_summary_csv(
+            args.summary_csv, start, end, report_metrics, sold, sales_lines,
+            orders_counted, inventory_metrics, duplicates
+        )
         print("RECONCILIATION PASS")
         print(json.dumps({
             **inventory_metrics, **sales_metrics,
             "orders_counted": orders_counted,
             "sales_lines_counted": sales_lines,
             "duplicate_orders_across_windows": duplicates,
-            **report_metrics,
+            **report_metrics, **summary_metrics,
         }, ensure_ascii=False, indent=2))
         return 0
     except Exception as exc:

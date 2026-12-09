@@ -532,58 +532,6 @@
     },
     {
       "parameters": {
-        "method": "GET",
-        "url": "={{ 'https://api2.jubelio.com/sales/orders/' + $json.salesorder_id }}",
-        "sendHeaders": true,
-        "headerParameters": {
-          "parameters": [
-            {
-              "name": "Authorization",
-              "value": "=Bearer {{ $('HTTP Request - Jubelio Login').first().json.token }}"
-            },
-            {
-              "name": "Accept",
-              "value": "application/json"
-            }
-          ]
-        },
-        "options": {
-          "timeout": 60000,
-          "batching": {
-            "batch": {
-              "batchSize": 5,
-              "batchInterval": 1000
-            }
-          }
-        }
-      },
-      "id": "c0a4f5c3-6d2a-4d7e-9e8f-9b0c1d2e3f4a",
-      "name": "HTTP Request - Fetch Sales Order Detail",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        2176,
-        432
-      ],
-      "retryOnFail": true,
-      "maxTries": 4,
-      "waitBetweenTries": 4000
-    },
-    {
-      "parameters": {
-        "jsCode": "// Detail order langsung diringkas menjadi kuantitas per parent per order.\n// Respons customer/pembayaran/pengiriman dan baris SKU mentah tidak diteruskan ke node berikutnya.\nconst details = $input.all();\nconst stockData = $('Code - Prune & Aggregate Stock').first().json;\nconst stockByParent = stockData.stock_by_parent || {};\nconst itemIdToParent = stockData.item_id_to_parent || {};\nconst orders = [];\nconst seen = new Set();\nlet totalSalesLines = 0;\n\nfor (const item of details) {\n  const d = item.json?.data ?? item.json;\n  const idRaw = d?.salesorder_id ?? d?.id;\n  if (idRaw === undefined || idRaw === null) {\n    throw new Error('Respons detail sales order tidak menyertakan salesorder_id. Laporan tidak ditulis.');\n  }\n  const id = String(idRaw);\n  if (seen.has(id)) throw new Error('Respons detail sales order duplikat untuk ID ' + id);\n  seen.add(id);\n\n  if (!Array.isArray(d.items)) {\n    throw new Error('Detail sales order ' + id + ' tidak memiliki items[]; penjualan tidak boleh dianggap nol.');\n  }\n  if (d.items.length === 0) {\n    throw new Error('Detail sales order ' + id + ' memiliki items[] kosong. Periksa respons API.');\n  }\n\n  const qtyByParent = {};\n  let salesLinesInOrder = 0;\n\n  for (let index = 0; index < d.items.length; index++) {\n    const li = d.items[index];\n    const rawQty = li.qty_in_base !== undefined && li.qty_in_base !== null ? li.qty_in_base : li.qty;\n    const qty = Number(rawQty);\n    if (rawQty === undefined || rawQty === null || !Number.isFinite(qty) || qty < 0) {\n      throw new Error('Kuantitas item tidak valid pada sales order ' + id + ', baris ' + (index + 1));\n    }\n    if (qty === 0) continue;\n\n    const itemId = li.item_id === undefined || li.item_id === null ? null : String(li.item_id).trim();\n    const groupId = li.item_group_id === undefined || li.item_group_id === null || String(li.item_group_id).trim() === ''\n      ? null : String(li.item_group_id).trim();\n    const mappedParent = itemId ? itemIdToParent[itemId] : null;\n\n    if (groupId && mappedParent && groupId !== mappedParent) {\n      throw new Error('Konflik item_group_id dan item_id mapping pada sales order ' + id + ', item ' + itemId);\n    }\n    const parentId = groupId || mappedParent;\n    if (!parentId) {\n      throw new Error('Item pada sales order ' + id + ' tidak memiliki item_group_id dan item_id mapping inventori.');\n    }\n    if (!Object.prototype.hasOwnProperty.call(stockByParent, String(parentId))) {\n      throw new Error('Parent produk ' + parentId + ' dari sales order ' + id + ' tidak ditemukan dalam inventori tervalidasi.');\n    }\n\n    const key = String(parentId);\n    qtyByParent[key] = (qtyByParent[key] || 0) + qty;\n    salesLinesInOrder++;\n    totalSalesLines++;\n  }\n\n  if (salesLinesInOrder === 0) {\n    throw new Error('Sales order SHIPPED ' + id + ' tidak memiliki kuantitas item positif. Periksa detail API.');\n  }\n\n  orders.push({\n    salesorder_id:id,\n    qty_by_parent:qtyByParent,\n    sales_lines_counted:salesLinesInOrder,\n  });\n}\n\nif (orders.length !== details.length) {\n  throw new Error('Jumlah detail sales order yang diterima tidak sama dengan jumlah permintaan.');\n}\nreturn [{\n  json:{\n    orders_fetched:orders.length,\n    sales_lines_counted:totalSalesLines,\n    orders\n  }\n}];"
-      },
-      "id": "d1b5a6d4-7e3b-4e8f-af90-0c1d2e3f4a5b",
-      "name": "Code - Aggregate Shipped Order Details",
-      "type": "n8n-nodes-base.code",
-      "typeVersion": 2,
-      "position": [
-        2400,
-        432
-      ]
-    },
-    {
-      "parameters": {
         "jsCode": "return [{ json: { orders_fetched: 0, sales_lines_counted: 0, orders: [] } }];"
       },
       "id": "e2c6b7e5-8f4c-4f90-b0a1-1d2e3f4a5b6c",
@@ -594,6 +542,43 @@
         2176,
         624
       ]
+    },
+    {
+      "id": "9a2b3c4d-9999-4aaa-8bbb-999999999999",
+      "name": "Code - Prepare Detail Worker Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2176,
+        432
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Kirim satu payload ringkas per window ke worker terpisah.\nconst orders = $input.all().map(item => String(item.json.salesorder_id ?? '').trim()).filter(Boolean);\nif (orders.length === 0) throw new Error('Tidak ada order SHIPPED untuk worker.');\nif (new Set(orders).size !== orders.length) throw new Error('salesorder_id duplikat pada input worker dari window.');\nconst login = $('HTTP Request - Jubelio Login').first().json;\nconst stock = $('Code - Prune & Aggregate Stock').first().json;\nif (!login.token || typeof login.token !== 'string') throw new Error('Token Jubelio tidak tersedia untuk worker.');\nif (!stock.stock_by_parent || !stock.item_id_to_parent) throw new Error('Mapping inventori belum tervalidasi.');\nreturn [{json:{\n token:login.token,\n orders:orders.map(salesorder_id => ({salesorder_id})),\n parent_ids:Object.keys(stock.stock_by_parent),\n item_id_to_parent:stock.item_id_to_parent\n}}];"
+      }
+    },
+    {
+      "id": "0a1b2c3d-aaaa-4bbb-8ccc-aaaaaaaaaaaa",
+      "name": "Execute Workflow - Compact Detail Worker",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2400,
+        432
+      ],
+      "parameters": {
+        "source": "database",
+        "workflowId": {
+          "__rl": true,
+          "value": "B7sX9Q2Lm4Np6R8T",
+          "mode": "list",
+          "cachedResultName": "Jubelio Sales Detail Compact Worker"
+        },
+        "mode": "once",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      }
     }
   ],
   "pinData": {},
@@ -803,7 +788,7 @@
       "main": [
         [
           {
-            "node": "HTTP Request - Fetch Sales Order Detail",
+            "node": "Code - Prepare Detail Worker Input",
             "type": "main",
             "index": 0
           }
@@ -855,6 +840,28 @@
         [
           {
             "node": "Loop - Order Date Windows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code - Prepare Detail Worker Input": {
+      "main": [
+        [
+          {
+            "node": "Execute Workflow - Compact Detail Worker",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow - Compact Detail Worker": {
+      "main": [
+        [
+          {
+            "node": "Wait - Order Rate Limit",
             "type": "main",
             "index": 0
           }

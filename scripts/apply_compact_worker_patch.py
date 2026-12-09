@@ -48,10 +48,13 @@ for name in required:
 
 auth_node = node("HTTP Request - Jubelio Login")
 auth_body = str(auth_node.get("parameters", {}).get("jsonBody", ""))
-if re.search(r'"password"\s*:\s*"(?!\{\{)[^"]+"', auth_body, flags=re.IGNORECASE):
+if (
+    re.search(r'"password"\s*:\s*"(?!\{\{)[^"]+"', auth_body, flags=re.IGNORECASE)
+    or re.search(r'"email"\s*:\s*"(?!\{\{)[^"]+"', auth_body, flags=re.IGNORECASE)
+):
     fail(
-        "Login Jubelio masih berisi password literal di JSON workflow. "
-        "Pindahkan rahasia ke mekanisme secret/credential n8n Cloud terlebih dahulu; "
+        "Login Jubelio masih berisi email/password literal di JSON workflow. "
+        "Pindahkan kedua nilai ke mekanisme secret/credential n8n Cloud terlebih dahulu; "
         "patcher menghentikan proses agar rahasia tidak diteruskan ke file output."
     )
 

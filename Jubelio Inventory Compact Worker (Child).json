@@ -83,12 +83,15 @@
               "completeExpression": "={{ !$response.body.data || $response.body.data.length < Number($('Code - Validate Inventory Worker Input').first().json.inventory_page_size || 200) }}",
               "limitPagesFetched": true,
               "maxRequests": 301,
-              "requestInterval": 250
+              "requestInterval": 600
             }
           },
           "timeout": 60000
         }
-      }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
     },
     {
       "id": "d44e55f6-4444-4ddd-8eee-444444444444",

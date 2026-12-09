@@ -103,7 +103,15 @@ def reconcile(report_path, inventory_path, orders_path, details_path):
     if int(number(summary["duplicate_inventory_rows"],"duplicate_inventory_rows")) != 0: fail("Report melaporkan duplicate inventory rows")
 
     # Orders: complete pagination, stable totalCount, unique IDs, SHIPPED-only set.
-    order_pages=pages(read_json(orders_path),"Sales orders")
+    order_export=read_json(orders_path)
+    if not isinstance(order_export,dict) or not isinstance(order_export.get("request"),dict) or not isinstance(order_export.get("pages"),list):
+        fail("Sales orders JSON harus berbentuk {request:{transaction_date_from,transaction_date_to},pages:[...]}")
+    request=order_export["request"]
+    if str(request.get("transaction_date_from") or "") != str(summary["period_start_iso"]):
+        fail("Sales transaction_date_from pada ekspor tidak sama dengan timestamp awal report")
+    if str(request.get("transaction_date_to") or "") != str(summary["period_end_iso"]):
+        fail("Sales transaction_date_to pada ekspor tidak sama dengan timestamp akhir report")
+    order_pages=pages(order_export["pages"],"Sales orders")
     totals=[]
     for i,p in enumerate(order_pages,1):
         if p.get("totalCount") is not None: totals.append(int(number(p["totalCount"],f"orders page {i}.totalCount")))

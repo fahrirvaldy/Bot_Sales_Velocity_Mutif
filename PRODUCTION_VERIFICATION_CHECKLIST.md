@@ -11,6 +11,7 @@ Do not activate the schedule trigger for unattended production until every manda
 - [ ] Rotate the Jubelio credential. An existing tracked workflow JSON contains inline authentication material. Treat the old credential as exposed, even if the repository is private.
 - [ ] Configure the login stage using an approved n8n secret/credential mechanism.
 - [ ] Remove all literal credentials from workflow exports and tracked files. Do not commit workflow exports containing tokens, passwords, or customer data.
+- [ ] Because the old value was committed to Git, rotate it first, then arrange repository history cleanup for all affected branches/tags if appropriate; redacting only the latest file does not erase earlier commits.
 - [ ] Confirm the login response returns a non-empty access token. Never store or paste the access token in the child workflow input fields manually.
 
 The patcher intentionally preserves the source login node. It does not implement credential migration.

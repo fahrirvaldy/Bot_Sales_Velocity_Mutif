@@ -253,7 +253,6 @@ for (const p of parentMap.values()) {
   const doi = exactVelocity === 0 ? 999 : Number(exactDoi.toFixed(2));
   const status = exactVelocity === 0 ? 'DEAD_STOCK' : exactDoi <= doiThreshold ? 'KRITIS' : 'AMAN';
   output.push({json:{
-    record_type:'PRODUCT',
     updated_at:config.execution_timestamp + ' WIB',
     parent_id:p.parent_id,
     parent_name:p.parent_name,
@@ -270,27 +269,6 @@ output.sort((a,b) =>
   a.json.days_of_inventory - b.json.days_of_inventory ||
   b.json.sales_velocity_per_day - a.json.sales_velocity_per_day
 );
-const totalUnitsSold = [...parentMap.values()].reduce((sum,p) => sum + p.total_sold_30d, 0);
-output.push({json:{
-  record_type:'EXECUTION_SUMMARY',
-  updated_at:config.execution_timestamp + ' WIB',
-  period_start:config.window_start_iso,
-  period_end:config.window_end_iso,
-  window_days:WINDOW_DAYS,
-  product_parent_count:output.length,
-  critical_count:output.filter(i => i.json.status_stok === 'KRITIS').length,
-  safe_count:output.filter(i => i.json.status_stok === 'AMAN').length,
-  dead_stock_count:output.filter(i => i.json.status_stok === 'DEAD_STOCK').length,
-  orders_counted:countedOrders.size,
-  sales_lines_counted:salesLinesCounted,
-  inventory_rows_read:stockData.inventory_rows_read,
-  inventory_pages_read:stockData.inventory_pages_read,
-  inventory_parent_count:stockData.total_parents,
-  duplicate_orders_across_windows:duplicateOrdersAcrossWindows,
-  unmapped_sales_lines:0,
-  parent_mapping_conflicts:0,
-  total_units_sold:totalUnitsSold
-}});
 return output;
 """.strip()
 
@@ -316,14 +294,7 @@ generator["position"] = [1104,208]
 pass_rows = node("Code - Pass Rows to Sheet Batch")
 pass_rows["parameters"] = {
     "mode":"runOnceForAllItems",
-    "jsCode": """
-const items = $('Code - Calculate Velocity & DOI').all()
-  .filter(item => item.json?.record_type === 'PRODUCT');
-return items.map(item => {
-  const {record_type, ...row} = item.json;
-  return {json:row};
-});
-""".strip()
+    "jsCode": "return $('Code - Calculate Velocity & DOI').all();"
 }
 
 calculator = node("Code - Calculate Velocity & DOI")
@@ -334,9 +305,8 @@ telegram_formatter = node("Code - Format Telegram Alert")
 telegram_code = telegram_formatter.get("parameters", {}).get("jsCode", "")
 telegram_code = telegram_code.replace(
     "const allProducts = $input.all().map(i => i.json);",
-    """const calcRows = $('Code - Calculate Velocity & DOI').all().map(i => i.json);
-const allProducts = calcRows.filter(p => p.record_type === 'PRODUCT');
-const runSummary = calcRows.find(p => p.record_type === 'EXECUTION_SUMMARY') || {};
+    """const allProducts = $('Code - Calculate Velocity & DOI').all().map(i => i.json);
+const runSummary = $('Code - Build Execution Summary').first().json;
 """
 )
 telegram_code = telegram_code.replace("const first = allProducts[0] || {};", "")
@@ -403,10 +373,63 @@ workflow["nodes"].extend([
 ])
 
 summary_builder_code = """
-const rows = $('Code - Calculate Velocity & DOI').all().map(i => i.json);
-const summary = rows.find(item => item.record_type === 'EXECUTION_SUMMARY');
-if (!summary) throw new Error('Execution summary tidak ditemukan; laporan tidak boleh ditandai selesai.');
-return [{json:summary}];
+const config = $('Code - Freeze Rolling 30-Day Window').first().json;
+const stock = $('Execute Workflow - Compact Inventory Worker').first().json;
+const products = $('Code - Calculate Velocity & DOI').all().map(i => i.json);
+const daily = $('Execute Workflow - Daily Sales Worker').all().map(i => i.json);
+const expectedWindows = Math.ceil(30 / Number(config.order_chunk_days ?? 1));
+if (daily.length !== expectedWindows) {
+  throw new Error('Execution summary menerima ' + daily.length + ' window, ekspektasi ' + expectedWindows + '.');
+}
+const byOrder = new Map();
+let duplicateOrders = 0;
+let salesLines = 0;
+for (const window of daily) {
+  if (!Array.isArray(window.orders)) throw new Error('Daily worker tidak mengembalikan orders[].');
+  for (const order of window.orders) {
+    const id = String(order.salesorder_id ?? '').trim();
+    if (!id) throw new Error('Daily worker mengembalikan order tanpa salesorder_id.');
+    const entries = Object.entries(order.qty_by_parent || {})
+      .map(([parent, qty]) => [String(parent), Number(qty)])
+      .sort((a,b) => a[0].localeCompare(b[0]));
+    const lineCount = Number(order.sales_lines_counted);
+    if (!Number.isInteger(lineCount) || lineCount < 1) {
+      throw new Error('sales_lines_counted invalid pada order ' + id + '.');
+    }
+    const signature = JSON.stringify({entries, lineCount});
+    if (byOrder.has(id)) {
+      duplicateOrders++;
+      if (byOrder.get(id).signature !== signature) {
+        throw new Error('Isi order berubah antar-window: ' + id + '.');
+      }
+      continue;
+    }
+    byOrder.set(id, {signature, lineCount});
+    salesLines += lineCount;
+  }
+}
+const count = status => products.filter(p => p.status_stok === status).length;
+const totalUnits = products.reduce((sum,p) => sum + Number(p.total_sold_30d || 0), 0);
+return [{json:{
+  record_type:'EXECUTION_SUMMARY',
+  updated_at:config.execution_timestamp + ' WIB',
+  period_start:config.window_start_iso,
+  period_end:config.window_end_iso,
+  window_days:30,
+  product_parent_count:products.length,
+  critical_count:count('KRITIS'),
+  safe_count:count('AMAN'),
+  dead_stock_count:count('DEAD_STOCK'),
+  orders_counted:byOrder.size,
+  sales_lines_counted:salesLines,
+  inventory_rows_read:Number(stock.inventory_rows_read || 0),
+  inventory_pages_read:Number(stock.inventory_pages_read || 0),
+  inventory_parent_count:Number(stock.total_parents || 0),
+  duplicate_orders_across_windows:duplicateOrders,
+  unmapped_sales_lines:0,
+  parent_mapping_conflicts:0,
+  total_units_sold:totalUnits
+}}];
 """.strip()
 workflow["nodes"].append({
     "id":"a1b2c3d4-5555-4666-8777-aaaaaaaaaaaa",

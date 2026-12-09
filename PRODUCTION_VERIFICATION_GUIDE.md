@@ -46,6 +46,31 @@ These settings reduce request pressure; they do not guarantee that a 429 respons
 cannot occur. If 429 persists, stop repeat runs and inspect other simultaneous API
 traffic before increasing the request interval further.
 
+## Import and configure the hardened workflows
+
+1. Export a backup of the current Parent and both child workflows from n8n.
+2. Rotate the Jubelio login credential. Replace both literal login fields with
+   references to a supported n8n Cloud secret/credential mechanism before exporting
+   the Parent JSON used by the patcher. The patcher intentionally refuses literal
+   email/password values.
+3. Import the updated Inventory and Sales child JSON files from this branch. Their
+   trigger input definitions are now included in the JSON. After import, open each
+   trigger node and confirm the fields appear; n8n may assign new workflow IDs.
+4. Start from the stable pre-worker Parent export, not a Parent that has already been
+   patched to call the child workflows. Run the patcher locally against that export.
+   The patcher preserves the login node exactly and leaves the Parent inactive.
+5. Import the generated Parent as a separate copy. In both Execute Workflow nodes,
+   select the newly imported child workflows from the n8n workflow list; do not rely
+   on the IDs stored in the exported JSON.
+6. Create the `Execution_Summary` tab and replace the header row of `Velocity_Report`
+   with the exact schemas listed below. Set `period_start` and `period_end` in
+   `Execution_Summary` to plain-text format so their ISO-8601 offsets remain intact.
+7. Keep all three workflows inactive until the first manual Parent run and source
+   reconciliation pass.
+
+The patcher creates a new Parent JSON file locally; it does not edit the n8n workspace
+or activate workflows. Import and workflow selection remain explicit operator steps.
+
 ## Source exports required for a complete reconciliation
 
 Create these five files from the same exact execution window. Keep timestamps and IDs

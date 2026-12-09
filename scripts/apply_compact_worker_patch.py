@@ -52,7 +52,11 @@ elif "Code - Generate Daily Order Windows" in available_names:
 else:
     fail("Node generator order window tidak ditemukan (5-Day atau Daily).")
 
-auth_before = json.dumps(node("HTTP Request - Jubelio Login"), sort_keys=True, separators=(",", ":"))
+auth_node = node("HTTP Request - Jubelio Login")
+auth_before = json.dumps(auth_node, sort_keys=True, separators=(",", ":"))
+login_body = str(auth_node.get("parameters", {}).get("jsonBody", ""))
+if '"password"' in login_body and 'CONFIGURE_IN_N8N_SECRET_STORE' not in login_body and '$credentials' not in login_body:
+    fail("Login body tampak menyimpan password secara literal. Rotasi kredensial Jubelio dan pindahkan autentikasi ke mekanisme secret/credential n8n sebelum membuat kandidat produksi.")
 
 prepare_inventory_code = r"""
 const login = $('HTTP Request - Jubelio Login').first().json;
